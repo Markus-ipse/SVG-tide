@@ -8,7 +8,7 @@ import {
   PlusIcon,
 } from "@heroicons/react/20/solid";
 import { useRef } from "react";
-import { emptyDoc, isDoc } from "../core/document";
+import { emptyDoc, parseDoc } from "../core/document";
 import { exportSvg } from "../core/evaluate";
 import { useStore } from "../state/store";
 import { IconButton } from "./fields";
@@ -34,8 +34,8 @@ export function TopBar() {
   const open = async (file: File) => {
     try {
       const parsed = JSON.parse(await file.text());
-      const doc = parsed?.doc ?? parsed;
-      if (!isDoc(doc)) throw new Error("not a project file");
+      const doc = parseDoc(parsed?.doc ?? parsed);
+      if (!doc) throw new Error("not a project file");
       store().loadDocument(doc);
     } catch {
       alert("That file is not an SVG Tide project (.tide.json).");

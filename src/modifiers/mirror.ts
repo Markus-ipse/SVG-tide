@@ -1,5 +1,5 @@
 import { mapGeometry } from "../core/geometry";
-import { defineModifier } from "./types";
+import { MAX_PIECES, defineModifier } from "./types";
 
 export const mirror = defineModifier({
   type: "mirror",
@@ -12,6 +12,7 @@ export const mirror = defineModifier({
     centerY: Math.round(bbox.maxY),
   }),
   apply(geometry, p) {
+    if (geometry.length * 4 > MAX_PIECES) return geometry;
     let out = geometry;
     if (p.x) {
       out = [

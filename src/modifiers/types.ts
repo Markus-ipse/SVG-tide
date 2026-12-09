@@ -50,4 +50,17 @@ export interface ModifierDef<P extends Params = Params> {
   gizmo?: Gizmo<P>;
 }
 
+/** Most pieces a duplicating modifier may output, so stacked arrays cannot freeze the tab. */
+export const MAX_PIECES = 20000;
+
+/** Clamp a copy count so `pieces * count` stays within MAX_PIECES. */
+export const safeCount = (count: number, pieces: number) =>
+  Math.max(
+    1,
+    Math.min(
+      Math.round(count) || 1,
+      Math.floor(MAX_PIECES / Math.max(1, pieces)),
+    ),
+  );
+
 export const defineModifier = <P extends Params>(def: ModifierDef<P>) => def;

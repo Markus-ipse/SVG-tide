@@ -1,5 +1,9 @@
 import { ParamValue } from "../modifiers/types";
+import { getModifier } from "../modifiers";
+import { Piece, Segment, Subpath } from "./geometry";
+import { createId } from "./random";
 import { Shape } from "./shapes";
+import { Vec } from "./vec";
 
 export interface Style {
   fill: string | null;
@@ -54,24 +58,155 @@ export const emptyDoc = (): Doc => ({
   objects: [],
 });
 
-/** Loose structural check for data coming from disk / localStorage. */
-export function isDoc(value: unknown): value is Doc {
-  if (!value || typeof value !== "object") return false;
-  const doc = value as Doc;
-  return (
-    typeof doc.width === "number" &&
-    typeof doc.height === "number" &&
-    Array.isArray(doc.objects) &&
-    doc.objects.every(
-      (o) =>
-        o &&
-        typeof o.id === "string" &&
-        typeof o.x === "number" &&
-        typeof o.y === "number" &&
-        o.shape &&
-        typeof o.shape.kind === "string" &&
-        o.style &&
-        Array.isArray(o.modifiers),
-    )
-  );
+const finite = (v: unknown, fallback: number, min = -1e6, max = 1e6) =>
+  typeof v === "number" && Number.isFinite(v)
+    ? Math.min(max, Math.max(min, v))
+    : fallback;
+const text = (v: unknown, fallback: string) =>
+  typeof v === "string" ? v.slice(0, 200) : fallback;
+const color = (v: unknown, fallback: string | null) =>
+  v === null ? null : typeof v === "string" ? v.slice(0, 64) : fallback;
+type Raw = Record<string, unknown>;
+const isRecord = (v: unknown): v is Raw => typeof v === "object" && v !== null;
+
+function parsePoint(v: unknown): Vec | null {
+  if (!isRecord(v)) return null;
+  const x = finite(v.x, NaN);
+  const y = finite(v.y, NaN);
+  return Number.isNaN(x) || Number.isNaN(y) ? null : { x, y };
+}
+
+function parseSubpath(v: unknown): Subpath | null {
+  if (!isRecord(v) || !Array.isArray(v.segments)) return null;
+  const start = parsePoint(v.start);
+  if (!start) return null;
+  const segments: Segment[] = [];
+  for (const raw of v.segments) {
+    if (!isRecord(raw)) return null;
+    const to = parsePoint(raw.to);
+    if (!to) return null;
+    if (raw.type === "L") segments.push({ type: "L", to });
+    else if (raw.type === "C") {
+      const c1 = parsePoint(raw.c1);
+      const c2 = parsePoint(raw.c2);
+      if (!c1 || !c2) return null;
+      segments.push({ type: "C", c1, c2, to });
+    } else return null;
+  }
+  return { start, segments, closed: v.closed === true };
+}
+
+function parseShape(v: unknown): Shape | null {
+  if (!isRecord(v)) return null;
+  switch (v.kind) {
+    case "rect":
+      return {
+        kind: "rect",
+        x: finite(v.x, 0),
+        y: finite(v.y, 0),
+        width: finite(v.width, 100, 0),
+        height: finite(v.height, 100, 0),
+        radius: finite(v.radius, 0, 0),
+      };
+    case "ellipse":
+      return {
+        kind: "ellipse",
+        cx: finite(v.cx, 0),
+        cy: finite(v.cy, 0),
+        rx: finite(v.rx, 50, 0),
+        ry: finite(v.ry, 50, 0),
+      };
+    case "polygon":
+      return {
+        kind: "polygon",
+        cx: finite(v.cx, 0),
+        cy: finite(v.cy, 0),
+        rx: finite(v.rx, 50, 0),
+        ry: finite(v.ry, 50, 0),
+        sides: Math.round(finite(v.sides, 6, 3, 64)),
+        inset: finite(v.inset, 0, 0, 0.95),
+      };
+    case "path": {
+      if (!Array.isArray(v.pieces)) return null;
+      const pieces: Piece[] = [];
+      for (const piece of v.pieces) {
+        if (!Array.isArray(piece)) return null;
+        const subpaths = piece.map(parseSubpath);
+        if (subpaths.some((s) => s === null)) return null;
+        pieces.push(subpaths as Subpath[]);
+      }
+      return { kind: "path", pieces };
+    }
+    default:
+      return null;
+  }
+}
+
+function parseModifier(v: unknown): ModifierInstance | null {
+  if (!isRecord(v) || typeof v.type !== "string") return null;
+  const def = getModifier(v.type);
+  if (!def) return null;
+  const raw = isRecord(v.params) ? v.params : {};
+  const params = def.defaults({ minX: 0, minY: 0, maxX: 0, maxY: 0 });
+  for (const field of def.fields) {
+    const value = raw[field.key];
+    if (field.type === "number") {
+      const n = finite(value, params[field.key], field.min, field.max);
+      params[field.key] = field.integer ? Math.round(n) : n;
+    } else if (field.type === "boolean") {
+      if (typeof value === "boolean") params[field.key] = value;
+    } else if (field.options.some((o) => o.value === value)) {
+      params[field.key] = value as string;
+    }
+  }
+  return {
+    id: createId(),
+    type: v.type,
+    name: text(v.name, def.label),
+    enabled: v.enabled !== false,
+    expanded: v.expanded !== false,
+    params,
+  };
+}
+
+/**
+ * Rebuild a document from untrusted data (a project file or localStorage),
+ * keeping only well-formed parts. Returns null if it is not a document at all.
+ */
+export function parseDoc(value: unknown): Doc | null {
+  if (!isRecord(value) || !Array.isArray(value.objects)) return null;
+  const objects: SceneObject[] = [];
+  for (const raw of value.objects.slice(0, 5000)) {
+    if (!isRecord(raw)) continue;
+    const shape = parseShape(raw.shape);
+    if (!shape) continue;
+    const style = isRecord(raw.style) ? raw.style : {};
+    objects.push({
+      id: createId(),
+      name: text(raw.name, "Object"),
+      visible: raw.visible !== false,
+      x: finite(raw.x, 0),
+      y: finite(raw.y, 0),
+      rotation: finite(raw.rotation, 0),
+      shape,
+      style: {
+        fill: color(style.fill, DEFAULT_STYLE.fill),
+        stroke: color(style.stroke, DEFAULT_STYLE.stroke),
+        strokeWidth: finite(style.strokeWidth, 2, 0, 200),
+        opacity: finite(style.opacity, 1, 0, 1),
+      },
+      modifiers: (Array.isArray(raw.modifiers)
+        ? raw.modifiers.slice(0, 100)
+        : []
+      )
+        .map(parseModifier)
+        .filter((m): m is ModifierInstance => m !== null),
+    });
+  }
+  return {
+    width: Math.round(finite(value.width, 800, 1, 10000)),
+    height: Math.round(finite(value.height, 600, 1, 10000)),
+    background: color(value.background, "#ffffff"),
+    objects,
+  };
 }

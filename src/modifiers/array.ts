@@ -14,7 +14,7 @@ import {
   toRadians,
   translation,
 } from "../core/vec";
-import { defineModifier } from "./types";
+import { defineModifier, safeCount } from "./types";
 
 export const array = defineModifier({
   type: "array",
@@ -30,7 +30,7 @@ export const array = defineModifier({
     scale: 1,
   }),
   apply(geometry, p) {
-    const count = Math.max(1, Math.min(500, Math.round(p.count)));
+    const count = safeCount(p.count, geometry.length);
     const box = bounds(geometry);
     const center = bboxCenter(box);
     const dx = p.relativeX * bboxWidth(box) + p.offsetX;

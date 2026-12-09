@@ -73,6 +73,9 @@ export function LayersPanel() {
                             setRenaming(null);
                           }}
                           onKeyDown={(e) => {
+                            // Escape cancels: restore the name before blur saves it
+                            if (e.key === "Escape")
+                              e.currentTarget.value = o.name;
                             if (e.key === "Enter" || e.key === "Escape")
                               e.currentTarget.blur();
                           }}
@@ -93,31 +96,37 @@ export function LayersPanel() {
                           {o.modifiers.length}
                         </span>
                       )}
-                      <span className="flex opacity-0 group-hover:opacity-100">
+                      {/* row buttons must not also select the row */}
+                      <span
+                        className="flex"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="flex opacity-0 group-hover:opacity-100">
+                          <IconButton
+                            title="Duplicate"
+                            onClick={() => store().duplicateObject(o.id)}
+                          >
+                            <Square2StackIcon />
+                          </IconButton>
+                          <IconButton
+                            title="Delete"
+                            onClick={() => store().removeObject(o.id)}
+                          >
+                            <TrashIcon />
+                          </IconButton>
+                        </span>
                         <IconButton
-                          title="Duplicate"
-                          onClick={() => store().duplicateObject(o.id)}
+                          title={o.visible ? "Hide" : "Show"}
+                          onClick={() =>
+                            store().updateObject(
+                              o.id,
+                              (d) => void (d.visible = !d.visible),
+                            )
+                          }
                         >
-                          <Square2StackIcon />
-                        </IconButton>
-                        <IconButton
-                          title="Delete"
-                          onClick={() => store().removeObject(o.id)}
-                        >
-                          <TrashIcon />
+                          {o.visible ? <EyeIcon /> : <EyeSlashIcon />}
                         </IconButton>
                       </span>
-                      <IconButton
-                        title={o.visible ? "Hide" : "Show"}
-                        onClick={() =>
-                          store().updateObject(
-                            o.id,
-                            (d) => void (d.visible = !d.visible),
-                          )
-                        }
-                      >
-                        {o.visible ? <EyeIcon /> : <EyeSlashIcon />}
-                      </IconButton>
                     </li>
                   )}
                 </Draggable>

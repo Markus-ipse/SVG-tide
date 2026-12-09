@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoDoc } from "./demo";
-import { ModifierInstance } from "./document";
+import { ModifierInstance, parseDoc } from "./document";
 import { evaluateStack, exportSvg } from "./evaluate";
 import { bounds, pathData } from "./geometry";
 import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
@@ -133,5 +133,44 @@ describe("export", () => {
     expect(svg.startsWith("<svg xmlns")).toBe(true);
     expect(svg.match(/<path /g)).toHaveLength(10 + 10 + 1);
     expect(svg).not.toMatch(/NaN|undefined/);
+  });
+});
+
+describe("parseDoc", () => {
+  it("round-trips a valid document", () => {
+    const doc = demoDoc();
+    const parsed = parseDoc(JSON.parse(JSON.stringify(doc)))!;
+    expect(exportSvg(parsed)).toBe(exportSvg(doc));
+  });
+
+  it("drops malformed objects and repairs bad values", () => {
+    const parsed = parseDoc({
+      width: "wide",
+      objects: [
+        { shape: { kind: "path" } },
+        { shape: { kind: "banana" } },
+        {
+          shape: { kind: "polygon", sides: NaN, rx: 1e99 },
+          style: { fill: 5 },
+          modifiers: [
+            { type: "array", params: { count: 1e9 } },
+            { type: "nope" },
+            { type: "mirror" },
+          ],
+        },
+      ],
+    })!;
+    expect(parsed.width).toBe(800);
+    expect(parsed.objects).toHaveLength(1);
+    const [o] = parsed.objects;
+    expect(o.modifiers.map((m) => m.type)).toEqual(["array", "mirror"]);
+    expect(o.modifiers[0].params.count).toBe(200);
+    expect(() => exportSvg(parsed)).not.toThrow();
+    expect(parseDoc("nope")).toBeNull();
+  });
+
+  it("caps runaway duplication", () => {
+    const stack = [1, 2, 3].map(() => mod("array", { count: 500 }));
+    expect(evaluateStack(rect, stack).length).toBeLessThanOrEqual(20000);
   });
 });

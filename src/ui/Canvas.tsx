@@ -308,9 +308,12 @@ export function Canvas() {
     };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
+    const reset = () => setSpaceDown(false);
+    window.addEventListener("blur", reset);
     return () => {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", reset);
     };
   }, []);
 
@@ -408,7 +411,15 @@ export function Canvas() {
       return;
     }
     if (current && handle) {
-      const [hx, hy] = handle.dataset.handle!.split(",").map(Number);
+      const box = shapeBounds(current.shape);
+      // a flat shape (e.g. a horizontal line) has nothing to stretch on that axis
+      const [hx, hy] = handle.dataset
+        .handle!.split(",")
+        .map(Number)
+        .map((h, axis) => {
+          const size = axis === 0 ? box.maxX - box.minX : box.maxY - box.minY;
+          return size > 1e-6 ? h : 0;
+        });
       drag.current = {
         kind: "resize",
         id: current.id,
@@ -416,7 +427,7 @@ export function Canvas() {
         hx,
         hy,
         shape: current.shape,
-        box: shapeBounds(current.shape),
+        box,
         toLocal: invert(objectMatrix(current)),
       };
       return;
@@ -534,7 +545,12 @@ export function Canvas() {
     setPanning(false);
     if (d?.kind !== "create") return;
     const store = useStore.getState();
-    if (distance(d.screen, { x: e.clientX, y: e.clientY }) < 4) {
+    const made = store.doc.objects.find((o) => o.id === d.id);
+    const size = made ? shapeBounds(made.shape) : null;
+    // also catches short drags that snapped back to nothing at high zoom
+    const empty =
+      !size || (size.maxX - size.minX < 1 && size.maxY - size.minY < 1);
+    if (empty || distance(d.screen, { x: e.clientX, y: e.clientY }) < 4) {
       // a plain click: drop a default-sized shape centred on the cursor
       const a = {
         x: d.start.x - 50,

@@ -6,7 +6,7 @@ import {
   transformGeometry,
 } from "../core/geometry";
 import { about, applyMat, rotation, toRadians, translation } from "../core/vec";
-import { defineModifier } from "./types";
+import { defineModifier, safeCount } from "./types";
 
 export const radial = defineModifier({
   type: "radial",
@@ -20,7 +20,7 @@ export const radial = defineModifier({
     rotateCopies: true,
   }),
   apply(geometry, p) {
-    const count = Math.max(1, Math.min(500, Math.round(p.count)));
+    const count = safeCount(p.count, geometry.length);
     const fullCircle = Math.abs(Math.abs(p.angle) - 360) < 1e-6;
     const step = count > 1 ? p.angle / (fullCircle ? count : count - 1) : 0;
     const pivot = { x: p.centerX, y: p.centerY };

@@ -7,7 +7,7 @@ import {
   ModifierInstance,
   SceneObject,
   emptyDoc,
-  isDoc,
+  parseDoc,
 } from "../core/document";
 import { evaluateStack } from "../core/evaluate";
 import { bounds } from "../core/geometry";
@@ -85,8 +85,8 @@ function loadInitialDoc(): Doc {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (isDoc(parsed)) return parsed;
+      const doc = parseDoc(JSON.parse(raw));
+      if (doc) return doc;
     }
   } catch {
     // fall through to the demo document
@@ -225,6 +225,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   removeObject(id) {
+    if (!find(get().doc, id)) return;
     get().change((doc) => {
       doc.objects = doc.objects.filter((o) => o.id !== id);
     });
