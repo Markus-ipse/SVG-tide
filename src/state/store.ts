@@ -1,161 +1,350 @@
-import { create } from "zustand";
-import { canvasSize } from "../canvasSize";
-import { Coord, SvgItem } from "../types";
-import {
-  createCircle,
-  createPolygon,
-  createRect,
-} from "../utils/shape-factory";
 import { produce } from "immer";
+import { create } from "zustand";
+import { demoDoc } from "../core/demo";
+import {
+  DEFAULT_STYLE,
+  Doc,
+  ModifierInstance,
+  SceneObject,
+  emptyDoc,
+  isDoc,
+} from "../core/document";
+import { evaluateStack } from "../core/evaluate";
+import { bounds } from "../core/geometry";
+import { createId } from "../core/random";
+import { getModifier } from "../modifiers";
 
-interface AppState {
-  selectedTool: Tool;
-  toolIsActive: boolean;
-  viewBox: ViewBox;
-  interactionStart: Coord | null;
-  setSelectedTool: (tool: Tool) => void;
-  setToolIsActive: (isActive: boolean) => void;
-  setInteractionStart: (coord: Coord) => void;
-  clearInteractionStart: () => void;
-  panCanvas: (newX: number, newY: number) => void;
-  zoomCanvas: (zoomAmount: number, mouse: Coord) => void;
-  resetPanZoom: () => void;
-  svgItems: SvgItem[];
-  selectedSvgItemId: number | null;
-  addSvgItem: (elem: SvgItem) => void;
-  removeSvgItem: (id: number) => void;
-  setSelectedSvgItem: (svgItem: SvgItem | null) => void;
-  setAttributes: <
-    T extends SvgItem["type"],
-    U extends Extract<SvgItem, { type: T }>,
-  >(
-    svgItem: { id: number; type: T },
-    newAttr: Partial<U["attr"]>
-  ) => void;
-  reorderSvgItem: (currentIndex: number, newIndex: number) => void;
+export type Tool = "select" | "rect" | "ellipse" | "polygon" | "line" | "pen";
+
+export interface View {
+  /** Canvas coordinate shown at the top-left corner of the viewport. */
+  x: number;
+  y: number;
+  /** Screen pixels per canvas unit. */
+  zoom: number;
 }
 
-const initialViewBox: ViewBox = {
-  minX: 0,
-  minY: 0,
-  width: canvasSize.width,
-  height: canvasSize.height,
+const STORAGE_KEY = "svg-tide:document:v1";
+const HISTORY_LIMIT = 200;
+const COALESCE_MS = 1200;
+
+interface State {
+  doc: Doc;
+  selectedId: string | null;
+  tool: Tool;
+  view: View;
+  viewport: { width: number; height: number };
+  past: Doc[];
+  future: Doc[];
+  coalesceKey: string | null;
+  coalesceAt: number;
+
+  /**
+   * The single entry point for document edits. Edits sharing a `key` are
+   * merged into one undo step (keys starting with "drag:" always merge,
+   * others only while they follow each other closely).
+   */
+  change(recipe: (doc: Doc) => void, key?: string): void;
+  undo(): void;
+  redo(): void;
+
+  select(id: string | null): void;
+  setTool(tool: Tool): void;
+  setView(view: View): void;
+  setViewport(width: number, height: number): void;
+  zoomBy(factor: number): void;
+  fitView(): void;
+
+  updateObject(
+    id: string,
+    recipe: (o: SceneObject) => void,
+    key?: string,
+  ): void;
+  addObject(object: SceneObject, key?: string): void;
+  removeObject(id: string): void;
+  duplicateObject(id: string): void;
+  moveObject(from: number, to: number): void;
+
+  addModifier(objectId: string, type: string): void;
+  updateModifier(
+    objectId: string,
+    modifierId: string,
+    recipe: (m: ModifierInstance) => void,
+    key?: string,
+  ): void;
+  removeModifier(objectId: string, modifierId: string): void;
+  duplicateModifier(objectId: string, modifierId: string): void;
+  moveModifier(objectId: string, from: number, to: number): void;
+  /** Bake the stack up to and including this modifier into the base shape. */
+  applyModifier(objectId: string, modifierId: string): void;
+
+  loadDocument(doc: Doc): void;
+}
+
+function loadInitialDoc(): Doc {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (isDoc(parsed)) return parsed;
+    }
+  } catch {
+    // fall through to the demo document
+  }
+  return demoDoc();
+}
+
+const find = (doc: Doc, id: string) => doc.objects.find((o) => o.id === id);
+
+const move = <T>(list: T[], from: number, to: number) => {
+  if (
+    from === to ||
+    from < 0 ||
+    to < 0 ||
+    from >= list.length ||
+    to >= list.length
+  )
+    return;
+  const [item] = list.splice(from, 1);
+  list.splice(to, 0, item);
 };
 
-const initialSvgItems: SvgItem[] = [
-  createPolygon({
-    cx: 150,
-    cy: 150,
-    r: 30,
-    sides: 6,
-    points: [],
-    fill: "#00dd00",
-    fillOpacity: 1,
-    stroke: "#800080",
-  }),
-  createCircle({ cx: 150, cy: 150, r: 50, fill: "#FF0000", fillOpacity: 1 }),
-  createRect({
-    x: 50,
-    y: 50,
-    width: 200,
-    height: 100,
-    fill: "#BBC42A",
-    fillOpacity: 1,
-    strokeWidth: 0,
-    rx: 10,
-  }),
-];
+export const useStore = create<State>((set, get) => ({
+  doc: loadInitialDoc(),
+  selectedId: null,
+  tool: "select",
+  view: { x: -40, y: -40, zoom: 1 },
+  viewport: { width: 0, height: 0 },
+  past: [],
+  future: [],
+  coalesceKey: null,
+  coalesceAt: 0,
 
-export const useStore = create<AppState>()((set, get) => ({
-  selectedTool: null,
-  toolIsActive: false,
-  viewBox: initialViewBox,
-  interactionStart: null,
-  setInteractionStart: (coord) => set({ interactionStart: coord }),
-  clearInteractionStart: () => set({ interactionStart: null }),
-  setSelectedTool: (tool) => set({ selectedTool: tool }),
-  setToolIsActive: (isActive) => set({ toolIsActive: isActive }),
-  panCanvas: (newX, newY) =>
-    set((appState) => {
-      const current = appState.viewBox;
-
+  change(recipe, key) {
+    set((s) => {
+      const doc = produce(s.doc, recipe);
+      if (doc === s.doc) return s;
+      const now = Date.now();
+      const merge =
+        key !== undefined &&
+        key === s.coalesceKey &&
+        (key.startsWith("drag:") || now - s.coalesceAt < COALESCE_MS);
       return {
-        viewBox: {
-          ...current,
-          minX: newX,
-          minY: newY,
-        },
+        doc,
+        past: merge ? s.past : [...s.past, s.doc].slice(-HISTORY_LIMIT),
+        future: [],
+        coalesceKey: key ?? null,
+        coalesceAt: now,
+        selectedId:
+          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
       };
-    }),
-  zoomCanvas: (zoomAmount, mouse) =>
-    set((appState) => {
-      console.log("zooming", appState.viewBox);
+    });
+  },
 
-      const prevViewBox = appState.viewBox;
-
-      // Calculate the mouse position relative to the SVG content
-      const svgPointBeforeZoom = {
-        x: (mouse.x / canvasSize.width) * prevViewBox.width + prevViewBox.minX,
-        y:
-          (mouse.y / canvasSize.height) * prevViewBox.height + prevViewBox.minY,
-      };
-
-      // Calculate the new viewBox size
-      const newWidth = prevViewBox.width * zoomAmount;
-      const newHeight = prevViewBox.height * zoomAmount;
-
-      // Calculate how much the viewBox needs to shift to keep the mouse position fixed
-      const dx = (svgPointBeforeZoom.x - prevViewBox.minX) * (1 - zoomAmount);
-      const dy = (svgPointBeforeZoom.y - prevViewBox.minY) * (1 - zoomAmount);
-
+  undo() {
+    set((s) => {
+      if (!s.past.length) return s;
+      const doc = s.past[s.past.length - 1];
       return {
-        viewBox: {
-          ...prevViewBox,
-          minX: prevViewBox.minX + dx,
-          minY: prevViewBox.minY + dy,
-          width: newWidth,
-          height: newHeight,
-        },
+        doc,
+        past: s.past.slice(0, -1),
+        future: [s.doc, ...s.future],
+        coalesceKey: null,
+        selectedId:
+          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
       };
-    }),
-  resetPanZoom: () => set({ viewBox: initialViewBox }),
-  svgItems: initialSvgItems,
-  selectedSvgItemId: null,
-  addSvgItem: (elem) =>
-    set((state) => ({ svgItems: [...state.svgItems, elem] })),
-  removeSvgItem: (id) =>
-    set((state) => ({
-      svgItems: state.svgItems.filter((el) => el.id !== id),
-      selectedSvgItemId:
-        state.selectedSvgItemId === id ? null : state.selectedSvgItemId,
-    })),
-  setSelectedSvgItem: (svgItem) =>
-    set({ selectedSvgItemId: svgItem?.id ?? null }),
-  setAttributes: (svgItem, newAttr) =>
-    set((state) => ({
-      svgItems: state.svgItems.map((el) => {
-        if (el.id === svgItem.id) {
-          return produce(el, (draft) => {
-            draft.attr = { ...draft.attr, ...newAttr };
-          });
-        }
-        return el;
-      }),
-    })),
-  reorderSvgItem: (currentIndex, newIndex) =>
-    set((state) => {
-      const result = Array.from(state.svgItems);
-      const [removed] = result.splice(currentIndex, 1);
-      result.splice(newIndex, 0, removed);
-      return { svgItems: result };
-    }),
+    });
+  },
+
+  redo() {
+    set((s) => {
+      if (!s.future.length) return s;
+      const doc = s.future[0];
+      return {
+        doc,
+        past: [...s.past, s.doc],
+        future: s.future.slice(1),
+        coalesceKey: null,
+        selectedId:
+          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+      };
+    });
+  },
+
+  select: (id) => set({ selectedId: id }),
+  setTool: (tool) => set({ tool }),
+  setView: (view) => set({ view }),
+  setViewport: (width, height) => set({ viewport: { width, height } }),
+
+  zoomBy(factor) {
+    const { view, viewport } = get();
+    const zoom = Math.min(64, Math.max(0.05, view.zoom * factor));
+    // keep the centre of the viewport fixed
+    const cx = view.x + viewport.width / 2 / view.zoom;
+    const cy = view.y + viewport.height / 2 / view.zoom;
+    set({
+      view: {
+        zoom,
+        x: cx - viewport.width / 2 / zoom,
+        y: cy - viewport.height / 2 / zoom,
+      },
+    });
+  },
+
+  fitView() {
+    const { doc, viewport } = get();
+    if (!viewport.width || !viewport.height) return;
+    const margin = 48;
+    const zoom = Math.min(
+      (viewport.width - margin * 2) / doc.width,
+      (viewport.height - margin * 2) / doc.height,
+      4,
+    );
+    const z = Math.max(zoom, 0.05);
+    set({
+      view: {
+        zoom: z,
+        x: doc.width / 2 - viewport.width / 2 / z,
+        y: doc.height / 2 - viewport.height / 2 / z,
+      },
+    });
+  },
+
+  updateObject(id, recipe, key) {
+    get().change((doc) => {
+      const o = find(doc, id);
+      if (o) recipe(o);
+    }, key);
+  },
+
+  addObject(object, key) {
+    get().change((doc) => {
+      doc.objects.push(object);
+    }, key);
+    set({ selectedId: object.id });
+  },
+
+  removeObject(id) {
+    get().change((doc) => {
+      doc.objects = doc.objects.filter((o) => o.id !== id);
+    });
+  },
+
+  duplicateObject(id) {
+    const source = find(get().doc, id);
+    if (!source) return;
+    const copy: SceneObject = {
+      ...structuredClone(source),
+      id: createId(),
+      name: `${source.name} copy`,
+      x: source.x + 20,
+      y: source.y + 20,
+    };
+    copy.modifiers.forEach((m) => (m.id = createId()));
+    get().change((doc) => {
+      doc.objects.splice(doc.objects.indexOf(find(doc, id)!) + 1, 0, copy);
+    });
+    set({ selectedId: copy.id });
+  },
+
+  moveObject(from, to) {
+    get().change((doc) => move(doc.objects, from, to));
+  },
+
+  addModifier(objectId, type) {
+    const def = getModifier(type);
+    const object = find(get().doc, objectId);
+    if (!def || !object) return;
+    const incoming = bounds(evaluateStack(object.shape, object.modifiers));
+    get().updateObject(objectId, (o) => {
+      o.modifiers.push({
+        id: createId(),
+        type,
+        name: def.label,
+        enabled: true,
+        expanded: true,
+        params: def.defaults(incoming),
+      });
+    });
+  },
+
+  updateModifier(objectId, modifierId, recipe, key) {
+    get().updateObject(
+      objectId,
+      (o) => {
+        const m = o.modifiers.find((m) => m.id === modifierId);
+        if (m) recipe(m);
+      },
+      key,
+    );
+  },
+
+  removeModifier(objectId, modifierId) {
+    get().updateObject(objectId, (o) => {
+      o.modifiers = o.modifiers.filter((m) => m.id !== modifierId);
+    });
+  },
+
+  duplicateModifier(objectId, modifierId) {
+    get().updateObject(objectId, (o) => {
+      const index = o.modifiers.findIndex((m) => m.id === modifierId);
+      if (index < 0) return;
+      const source = o.modifiers[index];
+      o.modifiers.splice(index + 1, 0, {
+        ...source,
+        params: { ...source.params },
+        id: createId(),
+      });
+    });
+  },
+
+  moveModifier(objectId, from, to) {
+    get().updateObject(objectId, (o) => move(o.modifiers, from, to));
+  },
+
+  applyModifier(objectId, modifierId) {
+    get().updateObject(objectId, (o) => {
+      const index = o.modifiers.findIndex((m) => m.id === modifierId);
+      if (index < 0) return;
+      const baked = o.modifiers.slice(0, index + 1);
+      o.shape = { kind: "path", pieces: evaluateStack(o.shape, baked) };
+      // disabled modifiers above were not baked in, so they stay
+      o.modifiers = [
+        ...baked.filter((m) => !m.enabled && m.id !== modifierId),
+        ...o.modifiers.slice(index + 1),
+      ];
+    });
+  },
+
+  loadDocument(doc) {
+    get().change((draft) => {
+      Object.assign(draft, doc);
+    });
+    set({ selectedId: null });
+    get().fitView();
+  },
 }));
 
-export type Tool = "rectangle" | "circle" | "polygon" | "grab" | "scale" | null;
+// Autosave
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+useStore.subscribe((state, previous) => {
+  if (state.doc === previous.doc) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(useStore.getState().doc),
+      );
+    } catch {
+      // storage full or unavailable: the editor still works, it just won't persist
+    }
+  }, 300);
+});
 
-export type ViewBox = {
-  minX: number;
-  minY: number;
-  width: number;
-  height: number;
-};
+export const useSelectedObject = () =>
+  useStore((s) =>
+    s.selectedId ? s.doc.objects.find((o) => o.id === s.selectedId) : undefined,
+  );
+
+export { DEFAULT_STYLE, emptyDoc };

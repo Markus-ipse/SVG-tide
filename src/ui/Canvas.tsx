@@ -1,0 +1,643 @@
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { DEFAULT_STYLE, SceneObject } from "../core/document";
+import {
+  evaluateStack,
+  objectCenter,
+  objectMatrix,
+  objectTransformAttr,
+  rotateAboutCenter,
+} from "../core/evaluate";
+import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
+import { createId } from "../core/random";
+import { Shape, resizeShape, shapeBounds } from "../core/shapes";
+import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
+import { getModifier } from "../modifiers";
+import { Tool, useStore } from "../state/store";
+import { SelectionOverlay } from "./SelectionOverlay";
+
+type Drag =
+  | {
+      kind: "pan";
+      startX: number;
+      startY: number;
+      viewX: number;
+      viewY: number;
+    }
+  | { kind: "move"; id: string; key: string; start: Vec; x: number; y: number }
+  | {
+      kind: "resize";
+      id: string;
+      key: string;
+      hx: number;
+      hy: number;
+      shape: Shape;
+      box: BBox;
+      toLocal: Mat;
+    }
+  | {
+      kind: "rotate";
+      id: string;
+      key: string;
+      center: Vec;
+      startAngle: number;
+      rotation: number;
+    }
+  | { kind: "gizmo"; id: string; modifierId: string; key: string; toLocal: Mat }
+  | {
+      kind: "create";
+      id: string;
+      key: string;
+      tool: Tool;
+      start: Vec;
+      screen: Vec;
+    };
+
+const snap = (p: Vec): Vec => ({ x: Math.round(p.x), y: Math.round(p.y) });
+
+let dragCounter = 0;
+const nextKey = () => `drag:${dragCounter++}`;
+
+const nextName = (base: string) => {
+  const used = useStore
+    .getState()
+    .doc.objects.filter((o) => o.name.startsWith(base)).length;
+  return `${base} ${used + 1}`;
+};
+
+/** Shape + position for a shape dragged out from `a` to `b`. */
+function draggedShape(tool: Tool, a: Vec, b: Vec, constrain: boolean) {
+  if (tool === "line") {
+    let end = b;
+    if (constrain) {
+      const angle =
+        Math.round(Math.atan2(b.y - a.y, b.x - a.x) / (Math.PI / 4)) *
+        (Math.PI / 4);
+      const length = distance(a, b);
+      end = {
+        x: a.x + Math.cos(angle) * length,
+        y: a.y + Math.sin(angle) * length,
+      };
+    }
+    const cx = (a.x + end.x) / 2;
+    const cy = (a.y + end.y) / 2;
+    const shape: Shape = {
+      kind: "path",
+      pieces: [
+        [
+          polyline(
+            [
+              { x: a.x - cx, y: a.y - cy },
+              { x: end.x - cx, y: end.y - cy },
+            ],
+            false,
+          ),
+        ],
+      ],
+    };
+    return { x: cx, y: cy, shape };
+  }
+  let w = Math.abs(b.x - a.x);
+  let h = Math.abs(b.y - a.y);
+  if (constrain) w = h = Math.max(w, h);
+  const x = a.x + (Math.sign(b.x - a.x) || 1) * (w / 2);
+  const y = a.y + (Math.sign(b.y - a.y) || 1) * (h / 2);
+  let shape: Shape;
+  if (tool === "rect")
+    shape = {
+      kind: "rect",
+      x: -w / 2,
+      y: -h / 2,
+      width: w,
+      height: h,
+      radius: 0,
+    };
+  else if (tool === "ellipse")
+    shape = { kind: "ellipse", cx: 0, cy: 0, rx: w / 2, ry: h / 2 };
+  else
+    shape = {
+      kind: "polygon",
+      cx: 0,
+      cy: 0,
+      rx: w / 2,
+      ry: h / 2,
+      sides: 6,
+      inset: 0,
+    };
+  return { x, y, shape };
+}
+
+const TOOL_NAMES: Partial<Record<Tool, string>> = {
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  polygon: "Polygon",
+  line: "Line",
+};
+
+const ObjectView = memo(function ObjectView({
+  object,
+  zoom,
+}: {
+  object: SceneObject;
+  zoom: number;
+}) {
+  const pieces = useMemo(
+    () =>
+      evaluateStack(object.shape, object.modifiers).map((piece: Piece) =>
+        pathData(piece),
+      ),
+    [object.shape, object.modifiers],
+  );
+  const { style } = object;
+  return (
+    <g data-object-id={object.id} transform={objectTransformAttr(object)}>
+      <g
+        fill={style.fill ?? "none"}
+        stroke={style.stroke ?? "none"}
+        strokeWidth={style.strokeWidth}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        opacity={style.opacity}
+      >
+        {pieces.map((d, i) => (
+          <path key={i} d={d} />
+        ))}
+      </g>
+      {/* generous invisible outline so thin and unfilled shapes are easy to grab */}
+      <path
+        d={pieces.join("")}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={Math.max(style.stroke ? style.strokeWidth : 0, 10 / zoom)}
+        pointerEvents="stroke"
+      />
+    </g>
+  );
+});
+
+export function Canvas() {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const drag = useRef<Drag | null>(null);
+  const [spaceDown, setSpaceDown] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [pen, setPen] = useState<Vec[]>([]);
+  const [cursor, setCursor] = useState<Vec | null>(null);
+
+  const doc = useStore((s) => s.doc);
+  const view = useStore((s) => s.view);
+  const viewport = useStore((s) => s.viewport);
+  const tool = useStore((s) => s.tool);
+  const selectedId = useStore((s) => s.selectedId);
+  const selected = doc.objects.find((o) => o.id === selectedId);
+
+  const toCanvas = (e: { clientX: number; clientY: number }): Vec => {
+    const rect = svgRef.current!.getBoundingClientRect();
+    const v = useStore.getState().view;
+    return {
+      x: v.x + (e.clientX - rect.left) / v.zoom,
+      y: v.y + (e.clientY - rect.top) / v.zoom,
+    };
+  };
+
+  // Track the viewport size and frame the artboard on first layout.
+  useEffect(() => {
+    const svg = svgRef.current!;
+    let first = true;
+    const observer = new ResizeObserver(() => {
+      useStore.getState().setViewport(svg.clientWidth, svg.clientHeight);
+      if (first) {
+        first = false;
+        useStore.getState().fitView();
+      }
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, []);
+
+  // Wheel: scroll to pan, ctrl/cmd (or pinch) to zoom around the cursor.
+  useEffect(() => {
+    const svg = svgRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { view, setView } = useStore.getState();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = svg.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const zoom = Math.min(
+          64,
+          Math.max(0.05, view.zoom * Math.exp(-e.deltaY * 0.01)),
+        );
+        setView({
+          zoom,
+          x: view.x + sx / view.zoom - sx / zoom,
+          y: view.y + sy / view.zoom - sy / zoom,
+        });
+      } else {
+        setView({
+          ...view,
+          x: view.x + e.deltaX / view.zoom,
+          y: view.y + e.deltaY / view.zoom,
+        });
+      }
+    };
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const finishPen = (points: Vec[], closed: boolean) => {
+    setPen([]);
+    // drop the duplicate points a double-click leaves behind
+    const clean = points.filter(
+      (p, i) => i === 0 || distance(p, points[i - 1]) > 0.5,
+    );
+    if (clean.length < 2) return;
+    const box = bounds([[polyline(clean, closed)]]);
+    const cx = (box.minX + box.maxX) / 2;
+    const cy = (box.minY + box.maxY) / 2;
+    const store = useStore.getState();
+    store.addObject({
+      id: createId(),
+      name: nextName("Path"),
+      visible: true,
+      x: cx,
+      y: cy,
+      rotation: 0,
+      shape: {
+        kind: "path",
+        pieces: [
+          [
+            polyline(
+              clean.map((p) => ({ x: p.x - cx, y: p.y - cy })),
+              closed,
+            ),
+          ],
+        ],
+      },
+      style: closed
+        ? { ...DEFAULT_STYLE }
+        : { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 },
+      modifiers: [],
+    });
+    store.setTool("select");
+  };
+  const penRef = useRef({ pen, finishPen });
+  penRef.current = { pen, finishPen };
+
+  useEffect(() => {
+    if (tool !== "pen") setPen([]);
+  }, [tool]);
+
+  useEffect(() => {
+    const isTyping = (e: KeyboardEvent) =>
+      e.target instanceof HTMLElement &&
+      e.target.matches("input, textarea, select");
+    const down = (e: KeyboardEvent) => {
+      if (isTyping(e)) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        setSpaceDown(true);
+      }
+      const { pen, finishPen } = penRef.current;
+      if (pen.length) {
+        if (e.key === "Enter") finishPen(pen, false);
+        if (e.key === "Escape") setPen([]);
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpaceDown(false);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+
+  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    const store = useStore.getState();
+    const target = e.target as Element;
+    // new geometry lands on whole units; grabbing existing things stays exact
+    const point = store.tool === "select" ? toCanvas(e) : snap(toCanvas(e));
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    if (e.button === 1 || (e.button === 0 && spaceDown)) {
+      e.preventDefault();
+      drag.current = {
+        kind: "pan",
+        startX: e.clientX,
+        startY: e.clientY,
+        viewX: store.view.x,
+        viewY: store.view.y,
+      };
+      setPanning(true);
+      svgRef.current!.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.button !== 0) return;
+    svgRef.current!.setPointerCapture(e.pointerId);
+
+    if (store.tool === "pen") {
+      const first = pen[0];
+      if (
+        pen.length >= 2 &&
+        first &&
+        distance(first, point) < 10 / store.view.zoom
+      ) {
+        finishPen(pen, true);
+      } else {
+        setPen([...pen, point]);
+      }
+      return;
+    }
+
+    if (store.tool !== "select") {
+      const id = createId();
+      const key = nextKey();
+      const name = TOOL_NAMES[store.tool]!;
+      store.addObject(
+        {
+          id,
+          name: nextName(name),
+          visible: true,
+          rotation: 0,
+          ...draggedShape(store.tool, point, point, false),
+          style:
+            store.tool === "line"
+              ? { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 }
+              : { ...DEFAULT_STYLE },
+          modifiers: [],
+        },
+        key,
+      );
+      drag.current = {
+        kind: "create",
+        id,
+        key,
+        tool: store.tool,
+        start: point,
+        screen: { x: e.clientX, y: e.clientY },
+      };
+      return;
+    }
+
+    const current = store.doc.objects.find((o) => o.id === store.selectedId);
+    const handle = target.closest<SVGElement>("[data-handle]");
+    const gizmo = target.closest<SVGElement>("[data-gizmo]");
+
+    if (current && gizmo) {
+      drag.current = {
+        kind: "gizmo",
+        id: current.id,
+        modifierId: gizmo.dataset.gizmo!,
+        key: nextKey(),
+        toLocal: invert(objectMatrix(current)),
+      };
+      return;
+    }
+    if (current && handle?.dataset.handle === "rotate") {
+      const center = objectCenter(current);
+      drag.current = {
+        kind: "rotate",
+        id: current.id,
+        key: nextKey(),
+        center,
+        startAngle: Math.atan2(point.y - center.y, point.x - center.x),
+        rotation: current.rotation,
+      };
+      return;
+    }
+    if (current && handle) {
+      const [hx, hy] = handle.dataset.handle!.split(",").map(Number);
+      drag.current = {
+        kind: "resize",
+        id: current.id,
+        key: nextKey(),
+        hx,
+        hy,
+        shape: current.shape,
+        box: shapeBounds(current.shape),
+        toLocal: invert(objectMatrix(current)),
+      };
+      return;
+    }
+
+    const hit =
+      target.closest<SVGElement>("[data-object-id]")?.dataset.objectId;
+    const object = store.doc.objects.find((o) => o.id === hit);
+    if (object) {
+      store.select(object.id);
+      drag.current = {
+        kind: "move",
+        id: object.id,
+        key: nextKey(),
+        start: point,
+        x: object.x,
+        y: object.y,
+      };
+    } else {
+      store.select(null);
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const store = useStore.getState();
+    const point = toCanvas(e);
+    if (store.tool === "pen") setCursor(point);
+    const d = drag.current;
+    if (!d) return;
+
+    switch (d.kind) {
+      case "pan":
+        store.setView({
+          ...store.view,
+          x: d.viewX - (e.clientX - d.startX) / store.view.zoom,
+          y: d.viewY - (e.clientY - d.startY) / store.view.zoom,
+        });
+        break;
+      case "move": {
+        let dx = point.x - d.start.x;
+        let dy = point.y - d.start.y;
+        if (e.shiftKey) {
+          if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        store.updateObject(
+          d.id,
+          (o) => {
+            o.x = Math.round(d.x + dx);
+            o.y = Math.round(d.y + dy);
+          },
+          d.key,
+        );
+        break;
+      }
+      case "resize": {
+        const local = snap(applyMat(d.toLocal, point));
+        const box = { ...d.box };
+        if (d.hx < 0) box.minX = Math.min(local.x, box.maxX - 1);
+        if (d.hx > 0) box.maxX = Math.max(local.x, box.minX + 1);
+        if (d.hy < 0) box.minY = Math.min(local.y, box.maxY - 1);
+        if (d.hy > 0) box.maxY = Math.max(local.y, box.minY + 1);
+        const w0 = d.box.maxX - d.box.minX;
+        const h0 = d.box.maxY - d.box.minY;
+        if (e.shiftKey && d.hx !== 0 && d.hy !== 0 && w0 > 0 && h0 > 0) {
+          const k = Math.max(
+            (box.maxX - box.minX) / w0,
+            (box.maxY - box.minY) / h0,
+          );
+          if (d.hx < 0) box.minX = box.maxX - w0 * k;
+          else box.maxX = box.minX + w0 * k;
+          if (d.hy < 0) box.minY = box.maxY - h0 * k;
+          else box.maxY = box.minY + h0 * k;
+        }
+        store.updateObject(
+          d.id,
+          (o) => void (o.shape = resizeShape(d.shape, d.box, box)),
+          d.key,
+        );
+        break;
+      }
+      case "rotate": {
+        const angle = Math.atan2(point.y - d.center.y, point.x - d.center.x);
+        let degrees = d.rotation + toDegrees(angle - d.startAngle);
+        if (e.shiftKey) degrees = Math.round(degrees / 15) * 15;
+        degrees = Math.round(((degrees % 360) + 360) % 360);
+        store.updateObject(d.id, (o) => rotateAboutCenter(o, degrees), d.key);
+        break;
+      }
+      case "gizmo": {
+        const local = applyMat(d.toLocal, point);
+        store.updateModifier(
+          d.id,
+          d.modifierId,
+          (m) => {
+            const def = getModifier(m.type);
+            if (def?.gizmo)
+              Object.assign(m.params, def.gizmo.move(m.params, local));
+          },
+          d.key,
+        );
+        break;
+      }
+      case "create": {
+        const next = draggedShape(d.tool, d.start, snap(point), e.shiftKey);
+        store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
+        break;
+      }
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    setPanning(false);
+    if (d?.kind !== "create") return;
+    const store = useStore.getState();
+    if (distance(d.screen, { x: e.clientX, y: e.clientY }) < 4) {
+      // a plain click: drop a default-sized shape centred on the cursor
+      const a = {
+        x: d.start.x - 50,
+        y: d.start.y - (d.tool === "line" ? 0 : 50),
+      };
+      const b = {
+        x: d.start.x + 50,
+        y: d.start.y + (d.tool === "line" ? 0 : 50),
+      };
+      store.updateObject(
+        d.id,
+        (o) => void Object.assign(o, draggedShape(d.tool, a, b, false)),
+        d.key,
+      );
+    }
+    store.setTool("select");
+  };
+
+  const cursorStyle = panning
+    ? "grabbing"
+    : spaceDown
+      ? "grab"
+      : tool === "select"
+        ? "default"
+        : "crosshair";
+  const px = 1 / view.zoom;
+  const penPreview = pen.length && cursor ? [...pen, cursor] : pen;
+
+  return (
+    <svg
+      ref={svgRef}
+      data-testid="canvas"
+      className="h-full w-full touch-none select-none bg-neutral-800 outline-none"
+      style={{ cursor: cursorStyle }}
+      viewBox={`${view.x} ${view.y} ${Math.max(1, viewport.width) / view.zoom} ${Math.max(1, viewport.height) / view.zoom}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onDoubleClick={() => {
+        if (tool === "pen" && pen.length) finishPen(pen, false);
+      }}
+    >
+      <rect
+        x={0}
+        y={0}
+        width={doc.width}
+        height={doc.height}
+        fill={doc.background ?? "url(#checker)"}
+        stroke="#000"
+        strokeOpacity={0.4}
+        strokeWidth={px}
+      />
+      <defs>
+        <pattern
+          id="checker"
+          width={16}
+          height={16}
+          patternUnits="userSpaceOnUse"
+        >
+          <rect width={16} height={16} fill="#fff" />
+          <path d="M0 0h8v8H0zM8 8h8v8H8z" fill="#e5e5e5" />
+        </pattern>
+      </defs>
+
+      <g
+        style={
+          tool === "select" && !spaceDown
+            ? { cursor: "move" }
+            : { pointerEvents: "none" }
+        }
+      >
+        {doc.objects.map(
+          (o) =>
+            o.visible && <ObjectView key={o.id} object={o} zoom={view.zoom} />,
+        )}
+      </g>
+
+      {selected && selected.visible && tool === "select" && (
+        <SelectionOverlay object={selected} zoom={view.zoom} />
+      )}
+
+      {penPreview.length > 0 && (
+        <g pointerEvents="none">
+          <path
+            d={pathData([polyline(penPreview, false)])}
+            fill="none"
+            stroke="#f97316"
+            strokeWidth={1.5 * px}
+          />
+          {pen.map((p, i) => (
+            <circle
+              key={i}
+              cx={p.x}
+              cy={p.y}
+              r={(i === 0 ? 5 : 3) * px}
+              fill="#fff"
+              stroke="#f97316"
+              strokeWidth={1.5 * px}
+            />
+          ))}
+        </g>
+      )}
+    </svg>
+  );
+}

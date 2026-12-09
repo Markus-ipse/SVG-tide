@@ -1,0 +1,242 @@
+import {
+  BBox,
+  Geometry,
+  Piece,
+  Subpath,
+  bboxHeight,
+  bboxWidth,
+  bounds,
+  mapSubpath,
+  polyline,
+} from "./geometry";
+import { Vec } from "./vec";
+
+/** Base shapes, in the object's local coordinates (origin = object position). */
+export type Shape =
+  | {
+      kind: "rect";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      radius: number;
+    }
+  | { kind: "ellipse"; cx: number; cy: number; rx: number; ry: number }
+  | {
+      kind: "polygon";
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+      sides: number;
+      /** 0 = regular polygon, towards 1 = increasingly spiky star */
+      inset: number;
+    }
+  | { kind: "path"; pieces: Piece[] };
+
+const KAPPA = 0.5522847498;
+
+function rectSubpath(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+): Subpath {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  if (r < 1e-6) {
+    return polyline(
+      [
+        { x, y },
+        { x: x + w, y },
+        { x: x + w, y: y + h },
+        { x, y: y + h },
+      ],
+      true,
+    );
+  }
+  const k = r * KAPPA;
+  const x2 = x + w;
+  const y2 = y + h;
+  return {
+    start: { x: x + r, y },
+    closed: true,
+    segments: [
+      { type: "L", to: { x: x2 - r, y } },
+      {
+        type: "C",
+        c1: { x: x2 - r + k, y },
+        c2: { x: x2, y: y + r - k },
+        to: { x: x2, y: y + r },
+      },
+      { type: "L", to: { x: x2, y: y2 - r } },
+      {
+        type: "C",
+        c1: { x: x2, y: y2 - r + k },
+        c2: { x: x2 - r + k, y: y2 },
+        to: { x: x2 - r, y: y2 },
+      },
+      { type: "L", to: { x: x + r, y: y2 } },
+      {
+        type: "C",
+        c1: { x: x + r - k, y: y2 },
+        c2: { x, y: y2 - r + k },
+        to: { x, y: y2 - r },
+      },
+      { type: "L", to: { x, y: y + r } },
+      {
+        type: "C",
+        c1: { x, y: y + r - k },
+        c2: { x: x + r - k, y },
+        to: { x: x + r, y },
+      },
+    ],
+  };
+}
+
+function ellipseSubpath(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+): Subpath {
+  const kx = rx * KAPPA;
+  const ky = ry * KAPPA;
+  return {
+    start: { x: cx + rx, y: cy },
+    closed: true,
+    segments: [
+      {
+        type: "C",
+        c1: { x: cx + rx, y: cy + ky },
+        c2: { x: cx + kx, y: cy + ry },
+        to: { x: cx, y: cy + ry },
+      },
+      {
+        type: "C",
+        c1: { x: cx - kx, y: cy + ry },
+        c2: { x: cx - rx, y: cy + ky },
+        to: { x: cx - rx, y: cy },
+      },
+      {
+        type: "C",
+        c1: { x: cx - rx, y: cy - ky },
+        c2: { x: cx - kx, y: cy - ry },
+        to: { x: cx, y: cy - ry },
+      },
+      {
+        type: "C",
+        c1: { x: cx + kx, y: cy - ry },
+        c2: { x: cx + rx, y: cy - ky },
+        to: { x: cx + rx, y: cy },
+      },
+    ],
+  };
+}
+
+function polygonSubpath(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  sides: number,
+  inset: number,
+): Subpath {
+  const n = Math.max(3, Math.round(sides));
+  const star = inset > 1e-6;
+  const total = star ? n * 2 : n;
+  const points: Vec[] = [];
+  for (let i = 0; i < total; i++) {
+    const angle = -Math.PI / 2 + (i / total) * Math.PI * 2;
+    const k = star && i % 2 === 1 ? 1 - Math.min(inset, 0.95) : 1;
+    points.push({
+      x: cx + Math.cos(angle) * rx * k,
+      y: cy + Math.sin(angle) * ry * k,
+    });
+  }
+  return polyline(points, true);
+}
+
+export function shapeToGeometry(shape: Shape): Geometry {
+  switch (shape.kind) {
+    case "rect":
+      return [
+        [
+          rectSubpath(
+            shape.x,
+            shape.y,
+            shape.width,
+            shape.height,
+            shape.radius,
+          ),
+        ],
+      ];
+    case "ellipse":
+      return [[ellipseSubpath(shape.cx, shape.cy, shape.rx, shape.ry)]];
+    case "polygon":
+      return [
+        [
+          polygonSubpath(
+            shape.cx,
+            shape.cy,
+            shape.rx,
+            shape.ry,
+            shape.sides,
+            shape.inset,
+          ),
+        ],
+      ];
+    case "path":
+      return shape.pieces;
+  }
+}
+
+export const shapeBounds = (shape: Shape): BBox =>
+  bounds(shapeToGeometry(shape));
+
+/** Stretch a shape so that its bounding box `from` becomes `to`. */
+export function resizeShape(shape: Shape, from: BBox, to: BBox): Shape {
+  const sx = bboxWidth(from) > 1e-9 ? bboxWidth(to) / bboxWidth(from) : 1;
+  const sy = bboxHeight(from) > 1e-9 ? bboxHeight(to) / bboxHeight(from) : 1;
+  const map = (p: Vec): Vec => ({
+    x: to.minX + (p.x - from.minX) * sx,
+    y: to.minY + (p.y - from.minY) * sy,
+  });
+  switch (shape.kind) {
+    case "rect": {
+      const p = map({ x: shape.x, y: shape.y });
+      return {
+        ...shape,
+        x: p.x,
+        y: p.y,
+        width: shape.width * sx,
+        height: shape.height * sy,
+      };
+    }
+    case "ellipse":
+    case "polygon": {
+      const c = map({ x: shape.cx, y: shape.cy });
+      return {
+        ...shape,
+        cx: c.x,
+        cy: c.y,
+        rx: shape.rx * sx,
+        ry: shape.ry * sy,
+      };
+    }
+    case "path":
+      return {
+        kind: "path",
+        pieces: shape.pieces.map((piece) =>
+          piece.map((sub) => mapSubpath(sub, map)),
+        ),
+      };
+  }
+}
+
+export const SHAPE_LABELS: Record<Shape["kind"], string> = {
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  polygon: "Polygon",
+  path: "Path",
+};

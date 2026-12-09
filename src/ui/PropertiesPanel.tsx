@@ -1,0 +1,200 @@
+import { SceneObject } from "../core/document";
+import { rotateAboutCenter } from "../core/evaluate";
+import { pointCount } from "../core/geometry";
+import { SHAPE_LABELS, Shape } from "../core/shapes";
+import { useSelectedObject, useStore } from "../state/store";
+import { ColorField, NumberField, Section } from "./fields";
+
+function ShapeFields({ object }: { object: SceneObject }) {
+  const { shape, id } = object;
+  const set = <S extends Shape>(key: string, recipe: (shape: S) => void) =>
+    useStore
+      .getState()
+      .updateObject(id, (o) => recipe(o.shape as S), `${id}:shape:${key}`);
+  type Of<K extends Shape["kind"]> = Extract<Shape, { kind: K }>;
+
+  switch (shape.kind) {
+    case "rect":
+      return (
+        <>
+          <NumberField
+            label="Width"
+            value={shape.width}
+            min={1}
+            onChange={(v) => set<Of<"rect">>("w", (s) => void (s.width = v))}
+          />
+          <NumberField
+            label="Height"
+            value={shape.height}
+            min={1}
+            onChange={(v) => set<Of<"rect">>("h", (s) => void (s.height = v))}
+          />
+          <NumberField
+            label="Corner radius"
+            value={shape.radius}
+            min={0}
+            onChange={(v) => set<Of<"rect">>("r", (s) => void (s.radius = v))}
+          />
+        </>
+      );
+    case "ellipse":
+      return (
+        <>
+          <NumberField
+            label="Radius X"
+            value={shape.rx}
+            min={0.5}
+            onChange={(v) => set<Of<"ellipse">>("rx", (s) => void (s.rx = v))}
+          />
+          <NumberField
+            label="Radius Y"
+            value={shape.ry}
+            min={0.5}
+            onChange={(v) => set<Of<"ellipse">>("ry", (s) => void (s.ry = v))}
+          />
+        </>
+      );
+    case "polygon":
+      return (
+        <>
+          <NumberField
+            label="Sides"
+            value={shape.sides}
+            min={3}
+            max={64}
+            integer
+            onChange={(v) => set<Of<"polygon">>("n", (s) => void (s.sides = v))}
+          />
+          <NumberField
+            label="Star inset"
+            value={shape.inset}
+            min={0}
+            max={0.95}
+            step={0.01}
+            onChange={(v) =>
+              set<Of<"polygon">>("inset", (s) => void (s.inset = v))
+            }
+          />
+          <NumberField
+            label="Radius X"
+            value={shape.rx}
+            min={0.5}
+            onChange={(v) => set<Of<"polygon">>("rx", (s) => void (s.rx = v))}
+          />
+          <NumberField
+            label="Radius Y"
+            value={shape.ry}
+            min={0.5}
+            onChange={(v) => set<Of<"polygon">>("ry", (s) => void (s.ry = v))}
+          />
+        </>
+      );
+    case "path":
+      return (
+        <p className="py-1 text-xs text-neutral-500">
+          {shape.pieces.length} piece{shape.pieces.length === 1 ? "" : "s"},{" "}
+          {pointCount(shape.pieces)} points
+        </p>
+      );
+  }
+}
+
+function DocumentFields() {
+  const doc = useStore((s) => s.doc);
+  const change = useStore((s) => s.change);
+  return (
+    <Section title="Document">
+      <NumberField
+        label="Width"
+        value={doc.width}
+        min={1}
+        max={10000}
+        integer
+        onChange={(v) => change((d) => void (d.width = v), "doc:w")}
+      />
+      <NumberField
+        label="Height"
+        value={doc.height}
+        min={1}
+        max={10000}
+        integer
+        onChange={(v) => change((d) => void (d.height = v), "doc:h")}
+      />
+      <ColorField
+        label="Background"
+        value={doc.background}
+        fallback="#ffffff"
+        onChange={(v) => change((d) => void (d.background = v), "doc:bg")}
+      />
+      <p className="pt-2 text-xs leading-relaxed text-neutral-500">
+        Select an object to edit it and give it a modifier stack.
+      </p>
+    </Section>
+  );
+}
+
+export function PropertiesPanel() {
+  const object = useSelectedObject();
+  if (!object) return <DocumentFields />;
+  const { id, style } = object;
+  const update = (key: string, recipe: (o: SceneObject) => void) =>
+    useStore.getState().updateObject(id, recipe, `${id}:${key}`);
+
+  return (
+    <>
+      <Section title={SHAPE_LABELS[object.shape.kind]}>
+        <NumberField
+          label="X"
+          value={object.x}
+          onChange={(v) => update("x", (o) => void (o.x = v))}
+        />
+        <NumberField
+          label="Y"
+          value={object.y}
+          onChange={(v) => update("y", (o) => void (o.y = v))}
+        />
+        <NumberField
+          label="Rotation"
+          value={object.rotation}
+          suffix="°"
+          onChange={(v) => update("rot", (o) => rotateAboutCenter(o, v))}
+        />
+        <ShapeFields object={object} />
+      </Section>
+      <Section title="Appearance">
+        <ColorField
+          label="Fill"
+          value={style.fill}
+          fallback="#38bdf8"
+          onChange={(v) => update("fill", (o) => void (o.style.fill = v))}
+        />
+        <ColorField
+          label="Stroke"
+          value={style.stroke}
+          fallback="#0f172a"
+          onChange={(v) => update("stroke", (o) => void (o.style.stroke = v))}
+        />
+        {style.stroke !== null && (
+          <NumberField
+            label="Stroke width"
+            value={style.strokeWidth}
+            min={0}
+            max={200}
+            step={0.5}
+            onChange={(v) =>
+              update("sw", (o) => void (o.style.strokeWidth = v))
+            }
+          />
+        )}
+        <NumberField
+          label="Opacity"
+          value={style.opacity}
+          min={0}
+          max={1}
+          step={0.01}
+          onChange={(v) => update("opacity", (o) => void (o.style.opacity = v))}
+        />
+      </Section>
+    </>
+  );
+}

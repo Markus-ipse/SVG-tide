@@ -1,2 +1,54 @@
-# SVG TidE
-View live at https://markus-ipse.github.io/SVG-tide/
+# SVG Tide
+
+A browser-based SVG editor with a non-destructive **modifier stack**, in the spirit of Blender's modifiers.
+
+Draw a shape, then stack modifiers on it. The original shape stays editable; the modifiers are re-evaluated top to bottom on every change, so order matters and nothing is baked in until you choose to apply it.
+
+Live: https://markus-ipse.github.io/SVG-tide/
+
+## Modifiers
+
+| Modifier | What it does |
+| --- | --- |
+| Mirror | Reflect across the X and/or Y axis; drag the axis on the canvas |
+| Array | Repeat along a relative and/or fixed offset, with per-copy rotation and scale |
+| Radial Array | Repeat around a center point; drag the center on the canvas |
+| Transform | Move, rotate and scale everything above it in the stack |
+| Round Corners | Soften corners between straight edges |
+| Wave | Bend the outline along a sine wave |
+| Roughen | Seeded random displacement for a hand-drawn look |
+
+Each modifier can be renamed, disabled, collapsed, duplicated, reordered by dragging, removed, or applied (baked into the shape together with the modifiers above it).
+
+## Editor
+
+- Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P)
+- Resize and rotate handles act on the original shape; the modifiers follow
+- Scroll to pan, Ctrl/Cmd + scroll to zoom, Space + drag or middle mouse to pan
+- Undo/redo (Ctrl+Z / Ctrl+Shift+Z), duplicate (Ctrl+D), delete, arrow keys to nudge
+- Drag a number field's label to scrub its value
+- Autosaves to the browser; "Save project" keeps the modifier stacks, "Export SVG" writes a plain SVG with everything applied
+
+## Development
+
+```sh
+npm install
+npm run dev      # start the editor
+npm test         # unit tests for geometry and modifiers
+npm run build    # type-check and build
+```
+
+### Adding a modifier
+
+A modifier is a pure function from geometry to geometry plus a description of its parameters; the panel UI is generated from that description.
+
+1. Create `src/modifiers/myModifier.ts` using `defineModifier` (`mirror.ts` is a small example, including an on-canvas gizmo).
+2. Add it to the list in `src/modifiers/index.ts`.
+3. Optionally give it an icon in `src/ui/icons.tsx`.
+
+### Layout
+
+- `src/core`: vectors, path geometry, base shapes, stack evaluation and SVG export (no React)
+- `src/modifiers`: one file per modifier, plus the registry
+- `src/state`: zustand store with undo history and autosave
+- `src/ui`: canvas, selection handles, panels
