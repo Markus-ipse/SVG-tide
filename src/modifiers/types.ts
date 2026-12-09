@@ -1,4 +1,4 @@
-import { BBox, Geometry } from "../core/geometry";
+import { BBox, Geometry, pointCount } from "../core/geometry";
 import { Vec } from "../core/vec";
 
 export type ParamValue = number | boolean | string;
@@ -35,6 +35,12 @@ export interface Gizmo<P> {
 }
 
 /**
+ * The modifier's input as copy number `index` sees it. Only numbered text
+ * (`#`) differs between copies; for anything else it returns the input.
+ */
+export type CopySource = (index: number) => Geometry;
+
+/**
  * A modifier is a pure function from geometry to geometry plus a description
  * of its parameters. The UI is generated from `fields`, so adding a new
  * modifier is a single file plus one line in the registry.
@@ -45,7 +51,12 @@ export interface ModifierDef<P extends Params = Params> {
   description: string;
   /** Initial params; `bbox` is the geometry the modifier will receive. */
   defaults(bbox: BBox): P;
-  apply(geometry: Geometry, params: P): Geometry;
+  /**
+   * Duplicating modifiers fill copy i (i ≥ 1) from `copy(i)`, so numbered
+   * text counts up, but take all placement from `geometry` (copy 0), so
+   * copies with wider numbers still land on the same evenly spaced slots.
+   */
+  apply(geometry: Geometry, params: P, copy?: CopySource): Geometry;
   fields: Field<P>[];
   gizmo?: Gizmo<P>;
 }
@@ -53,14 +64,45 @@ export interface ModifierDef<P extends Params = Params> {
 /** Most pieces a duplicating modifier may output, so stacked arrays cannot freeze the tab. */
 export const MAX_PIECES = 20000;
 
-/** Clamp a copy count so `pieces * count` stays within MAX_PIECES. */
-export const safeCount = (count: number, pieces: number) =>
+/**
+ * Most points a duplicating modifier may output. Pieces alone are not a safe
+ * limit: one piece can be a long text with thousands of points.
+ */
+export const MAX_POINTS = 200000;
+
+/**
+ * Clamp a copy count so `count` copies of `geometry` stay within MAX_PIECES
+ * and MAX_POINTS.
+ */
+export const safeCount = (count: number, geometry: Geometry) =>
   Math.max(
     1,
     Math.min(
       Math.round(count) || 1,
-      Math.floor(MAX_PIECES / Math.max(1, pieces)),
+      Math.floor(MAX_PIECES / Math.max(1, geometry.length)),
+      Math.floor(MAX_POINTS / Math.max(1, pointCount(geometry))),
     ),
   );
+
+/**
+ * Copy 0 plus copies 1…count-1 from `make`, stopping before the output passes
+ * MAX_POINTS. `safeCount` can only measure copy 0, and a numbered copy
+ * ("19999") can be much bigger than copy 0 ("1").
+ */
+export function addCopies(
+  geometry: Geometry,
+  count: number,
+  make: (i: number) => Geometry,
+): Geometry {
+  const out: Geometry = [...geometry];
+  let points = pointCount(geometry);
+  for (let i = 1; i < count; i++) {
+    const next = make(i);
+    points += pointCount(next);
+    if (points > MAX_POINTS) break;
+    out.push(...next);
+  }
+  return out;
+}
 
 export const defineModifier = <P extends Params>(def: ModifierDef<P>) => def;

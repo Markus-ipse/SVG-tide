@@ -1,7 +1,9 @@
 import { ParamValue } from "../modifiers/types";
 import { getModifier } from "../modifiers";
 import { Piece, Segment, Subpath } from "./geometry";
+import { DEFAULT_FONT, isFontId } from "./fonts";
 import { createId } from "./random";
+import { MAX_TEXT_LENGTH } from "./text";
 import { Shape } from "./shapes";
 import { Vec } from "./vec";
 
@@ -47,6 +49,14 @@ export interface Doc {
 export const DEFAULT_STYLE: Style = {
   fill: "#38bdf8",
   stroke: "#0f172a",
+  strokeWidth: 2,
+  opacity: 1,
+};
+
+/** Text reads better filled and without an outline. */
+export const TEXT_STYLE: Style = {
+  fill: "#0f172a",
+  stroke: null,
   strokeWidth: 2,
   opacity: 1,
 };
@@ -136,6 +146,27 @@ function parseShape(v: unknown): Shape | null {
         pieces.push(subpaths as Subpath[]);
       }
       return { kind: "path", pieces };
+    }
+    case "text": {
+      const int = (x: unknown, fallback: number, min: number, max: number) =>
+        Math.round(finite(x, fallback, min, max));
+      return {
+        kind: "text",
+        text:
+          typeof v.text === "string" ? v.text.slice(0, MAX_TEXT_LENGTH) : "",
+        font: isFontId(v.font) ? v.font : DEFAULT_FONT,
+        size: finite(v.size, 48, 1, 5000),
+        x: finite(v.x, 0),
+        y: finite(v.y, 0),
+        align: v.align === "start" || v.align === "end" ? v.align : "middle",
+        letterSpacing: finite(v.letterSpacing, 0, -1, 5),
+        lineHeight: finite(v.lineHeight, 1.2, 0.5, 5),
+        stretch: finite(v.stretch, 1, 0.05, 20),
+        start: int(v.start, 1, -1e6, 1e6),
+        step: int(v.step, 1, -1e6, 1e6),
+        wrap: int(v.wrap, 0, 0, 1e6),
+        digits: int(v.digits, 1, 1, 10),
+      };
     }
     default:
       return null;

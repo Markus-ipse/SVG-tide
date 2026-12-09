@@ -1,5 +1,4 @@
 import {
-  Geometry,
   bboxCenter,
   bboxHeight,
   bboxWidth,
@@ -14,7 +13,7 @@ import {
   toRadians,
   translation,
 } from "../core/vec";
-import { defineModifier, safeCount } from "./types";
+import { addCopies, defineModifier, safeCount } from "./types";
 
 export const array = defineModifier({
   type: "array",
@@ -29,14 +28,13 @@ export const array = defineModifier({
     rotation: 0,
     scale: 1,
   }),
-  apply(geometry, p) {
-    const count = safeCount(p.count, geometry.length);
+  apply(geometry, p, copy = () => geometry) {
+    const count = safeCount(p.count, geometry);
     const box = bounds(geometry);
     const center = bboxCenter(box);
     const dx = p.relativeX * bboxWidth(box) + p.offsetX;
     const dy = p.relativeY * bboxHeight(box) + p.offsetY;
-    const out: Geometry = [...geometry];
-    for (let i = 1; i < count; i++) {
+    return addCopies(geometry, count, (i) => {
       const s = Math.pow(p.scale, i);
       const m = compose(
         translation(dx * i, dy * i),
@@ -45,9 +43,8 @@ export const array = defineModifier({
           center,
         ),
       );
-      out.push(...transformGeometry(geometry, m));
-    }
-    return out;
+      return transformGeometry(copy(i), m);
+    });
   },
   fields: [
     {

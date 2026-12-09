@@ -1,10 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
 import { demoDoc } from "./demo";
 import { ModifierInstance, parseDoc } from "./document";
 import { evaluateStack, exportSvg } from "./evaluate";
 import { bounds, pathData } from "./geometry";
 import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
 import { getModifier, MODIFIERS } from "../modifiers";
+import { FONTS, registerFont } from "./fonts";
+import { TextShape, newText, numberLabel, textGeometry } from "./text";
+import { bboxCenter, bboxWidth, pointCount } from "./geometry";
+import { MAX_POINTS } from "../modifiers/types";
+
+beforeAll(() => {
+  // the app fetches the bundled fonts; tests read the same files from disk
+  for (const f of FONTS) {
+    const file = f.url
+      .slice(f.url.indexOf("node_modules/"))
+      .replace(/\?.*$/, "");
+    const data = readFileSync(file);
+    registerFont(
+      f.id,
+      data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+    );
+  }
+});
 
 const rect: Shape = {
   kind: "rect",
@@ -172,5 +191,167 @@ describe("parseDoc", () => {
   it("caps runaway duplication", () => {
     const stack = [1, 2, 3].map(() => mod("array", { count: 500 }));
     expect(evaluateStack(rect, stack).length).toBeLessThanOrEqual(20000);
+  });
+});
+
+describe("text", () => {
+  const numbered = (patch: Partial<TextShape> = {}): TextShape => ({
+    ...newText("#"),
+    ...patch,
+  });
+  const textMod = (shape: Shape, type: string, params = {}) => ({
+    ...mod(type, params),
+    params: { ...getModifier(type)!.defaults(shapeBounds(shape)), ...params },
+  });
+
+  it("turns text into closed glyph outlines in one piece", () => {
+    const geometry = textGeometry(newText("bo"));
+    expect(geometry).toHaveLength(1);
+    // b and o both have a hole
+    expect(geometry[0]).toHaveLength(4);
+    expect(geometry[0].every((s) => s.closed)).toBe(true);
+    expect(pathData(geometry[0])).not.toMatch(/NaN/);
+  });
+
+  it("centres the text on its anchor", () => {
+    const c = bboxCenter(
+      bounds(textGeometry({ ...newText("H"), x: 10, y: 20 })),
+    );
+    expect(Math.abs(c.x - 10)).toBeLessThan(1);
+    expect(Math.abs(c.y - 20)).toBeLessThan(1);
+  });
+
+  it("numbers with start, step, wrap and digits", () => {
+    const clock = numbered({ start: 12, wrap: 12 });
+    expect([0, 1, 2, 11, 12].map((i) => numberLabel(clock, i))).toEqual([
+      "12",
+      "1",
+      "2",
+      "11",
+      "12",
+    ]);
+    expect(numberLabel(numbered({ start: 0, step: 5, digits: 2 }), 1)).toBe(
+      "05",
+    );
+    expect(numberLabel(numbered({ start: -1 }), 0)).toBe("-1");
+  });
+
+  it("builds a clock face: 12 at the top, counting clockwise, upright", () => {
+    const shape = numbered({ start: 12, wrap: 12 });
+    const radial = textMod(shape, "radial", {
+      count: 12,
+      angle: 360,
+      centerX: 0,
+      centerY: 200,
+      rotateCopies: false,
+    });
+    const pieces = evaluateStack(shape, [radial]);
+    expect(pieces).toHaveLength(12);
+    pieces.forEach((piece, i) => {
+      // each copy shows its own number…
+      const own = bounds(textGeometry(shape, i));
+      expect(bboxWidth(bounds([piece]))).toBeCloseTo(bboxWidth(own), 6);
+      // …centred on an even ring around the pivot, wide numbers included
+      const c = bboxCenter(bounds([piece]));
+      expect(Math.hypot(c.x, c.y - 200)).toBeCloseTo(200, -1);
+    });
+    // copy 1 ("1") is at one o'clock: right of and below "12"
+    const one = bboxCenter(bounds([pieces[1]]));
+    expect(one.x).toBeGreaterThan(50);
+    expect(one.y).toBeGreaterThan(0);
+  });
+
+  it("continues the count through nested duplicators", () => {
+    const shape = numbered();
+    const row = textMod(shape, "array", {
+      count: 3,
+      relativeX: 0,
+      offsetX: 100,
+    });
+    const rows = textMod(shape, "array", {
+      count: 4,
+      relativeX: 0,
+      offsetY: 100,
+    });
+    const pieces = evaluateStack(shape, [row, rows]);
+    expect(pieces).toHaveLength(12);
+    pieces.forEach((piece, i) => {
+      expect(bboxWidth(bounds([piece]))).toBeCloseTo(
+        bboxWidth(bounds(textGeometry(shape, i))),
+        6,
+      );
+    });
+    // 4 is the start of the second row
+    const four = bboxCenter(bounds([pieces[3]]));
+    expect(four.y).toBeCloseTo(bboxCenter(bounds([pieces[0]])).y + 100, -1);
+  });
+
+  it("does not count up through Mirror", () => {
+    const shape = numbered();
+    const pieces = evaluateStack(shape, [textMod(shape, "mirror")]);
+    expect(pieces).toHaveLength(2);
+    expect(bboxWidth(bounds([pieces[1]]))).toBeCloseTo(
+      bboxWidth(bounds([pieces[0]])),
+      6,
+    );
+  });
+
+  it("keeps text without # identical across copies", () => {
+    const shape = newText("A");
+    const pieces = evaluateStack(shape, [
+      textMod(shape, "array", { count: 3 }),
+    ]);
+    expect(pieces).toHaveLength(3);
+  });
+
+  it("caps copies by size, not only by piece count", () => {
+    const long = newText("x".repeat(100));
+    const plain = evaluateStack(long, [
+      textMod(long, "array", { count: 20000 }),
+    ]);
+    expect(pointCount(plain)).toBeLessThanOrEqual(MAX_POINTS);
+    expect(plain.length).toBeGreaterThan(1);
+    // numbered copies grow ("1" → "19999"), so the cap is checked per copy
+    const shape = numbered();
+    const counted = evaluateStack(shape, [
+      textMod(shape, "array", { count: 20000 }),
+    ]);
+    expect(pointCount(counted)).toBeLessThanOrEqual(MAX_POINTS);
+  });
+
+  it("resizes text by changing its size and stretch", () => {
+    const shape = newText("Hi");
+    const box = shapeBounds(shape);
+    const resized = resizeShape(shape, box, {
+      ...box,
+      maxX: box.minX + bboxWidth(box) * 2,
+      maxY: box.minY + (box.maxY - box.minY) * 2,
+    }) as TextShape;
+    expect(resized.size).toBeCloseTo(96, 6);
+    expect(resized.stretch).toBeCloseTo(1, 6);
+  });
+
+  it("survives a save and load", () => {
+    const doc = {
+      ...demoDoc(),
+      objects: [
+        {
+          ...demoDoc().objects[0],
+          shape: numbered({ start: 12, wrap: 12, font: "serif" }),
+          modifiers: [mod("radial")],
+        },
+      ],
+    };
+    const parsed = parseDoc(JSON.parse(JSON.stringify(doc)))!;
+    expect(parsed.objects[0].shape).toEqual(doc.objects[0].shape);
+    expect(exportSvg(parsed)).toBe(exportSvg(doc));
+    const bad = parseDoc({
+      objects: [{ shape: { kind: "text", text: 5, font: "comic", size: -3 } }],
+    })!;
+    expect(bad.objects[0].shape).toMatchObject({
+      text: "",
+      font: "sans",
+      size: 1,
+    });
   });
 });

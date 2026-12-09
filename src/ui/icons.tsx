@@ -51,6 +51,11 @@ export const TOOL_ICONS: Record<Tool, ReactNode> = {
       <circle cx="9.5" cy="10.5" r="1.2" />
     </>,
   ),
+  text: icon(
+    <>
+      <path d="M4 5.500V4h12v1.500M10 4v12M7.5 16h5" />
+    </>,
+  ),
 };
 
 export const MODIFIER_ICONS: Record<string, ReactNode> = {

@@ -3,7 +3,16 @@ import { rotateAboutCenter } from "../core/evaluate";
 import { pointCount } from "../core/geometry";
 import { SHAPE_LABELS, Shape } from "../core/shapes";
 import { useSelectedObject, useStore } from "../state/store";
-import { ColorField, NumberField, Section } from "./fields";
+import { FONTS, FontId } from "../core/fonts";
+import { MAX_TEXT_LENGTH, TextAlign } from "../core/text";
+import {
+  ColorField,
+  NumberField,
+  Section,
+  Select,
+  TextAreaField,
+} from "./fields";
+import { TEXT_FIELD_ID } from "./focus";
 
 function ShapeFields({ object }: { object: SceneObject }) {
   const { shape, id } = object;
@@ -89,6 +98,122 @@ function ShapeFields({ object }: { object: SceneObject }) {
           />
         </>
       );
+    case "text": {
+      type T = Of<"text">;
+      return (
+        <>
+          <TextAreaField
+            id={TEXT_FIELD_ID}
+            label="Text"
+            value={shape.text}
+            maxLength={MAX_TEXT_LENGTH}
+            onChange={(v) => set<T>("text", (s) => void (s.text = v))}
+          />
+          <Select
+            label="Font"
+            value={shape.font}
+            options={FONTS.map((f) => ({ value: f.id, label: f.label }))}
+            onChange={(v) => set<T>("font", (s) => void (s.font = v as FontId))}
+          />
+          <NumberField
+            label="Size"
+            value={shape.size}
+            min={1}
+            max={5000}
+            onChange={(v) => set<T>("size", (s) => void (s.size = v))}
+          />
+          <Select
+            label="Align"
+            value={shape.align}
+            options={[
+              { value: "start", label: "Left" },
+              { value: "middle", label: "Center" },
+              { value: "end", label: "Right" },
+            ]}
+            onChange={(v) =>
+              set<T>("align", (s) => void (s.align = v as TextAlign))
+            }
+          />
+          <NumberField
+            label="Letter spacing"
+            value={shape.letterSpacing}
+            min={-1}
+            max={5}
+            step={0.01}
+            suffix="em"
+            onChange={(v) => set<T>("ls", (s) => void (s.letterSpacing = v))}
+          />
+          {shape.text.includes("\n") && (
+            <NumberField
+              label="Line height"
+              value={shape.lineHeight}
+              min={0.5}
+              max={5}
+              step={0.05}
+              suffix="em"
+              onChange={(v) => set<T>("lh", (s) => void (s.lineHeight = v))}
+            />
+          )}
+          <NumberField
+            label="Stretch"
+            value={shape.stretch}
+            min={0.05}
+            max={20}
+            step={0.01}
+            suffix="×"
+            onChange={(v) => set<T>("stretch", (s) => void (s.stretch = v))}
+          />
+          {shape.text.includes("#") ? (
+            <>
+              <h3 className="pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                Numbering
+              </h3>
+              <NumberField
+                label="Start"
+                value={shape.start}
+                min={-1e6}
+                max={1e6}
+                integer
+                onChange={(v) => set<T>("start", (s) => void (s.start = v))}
+              />
+              <NumberField
+                label="Step"
+                value={shape.step}
+                min={-1e6}
+                max={1e6}
+                integer
+                onChange={(v) => set<T>("step", (s) => void (s.step = v))}
+              />
+              <NumberField
+                label="Wrap after"
+                value={shape.wrap}
+                min={0}
+                max={1e6}
+                integer
+                onChange={(v) => set<T>("wrap", (s) => void (s.wrap = v))}
+              />
+              <NumberField
+                label="Digits"
+                value={shape.digits}
+                min={1}
+                max={10}
+                integer
+                onChange={(v) => set<T>("digits", (s) => void (s.digits = v))}
+              />
+              <p className="pt-1 text-xs leading-relaxed text-neutral-500">
+                Each copy made by Array or Radial Array shows the next number.
+                After the wrap number, counting starts again at 1 (0 = never).
+              </p>
+            </>
+          ) : (
+            <p className="pt-2 text-xs leading-relaxed text-neutral-500">
+              Put # in the text to number the copies made by Array or Radial
+              Array.
+            </p>
+          )}
+        </>
+      );
+    }
     case "path":
       return (
         <p className="py-1 text-xs text-neutral-500">

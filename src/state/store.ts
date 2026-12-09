@@ -10,11 +10,19 @@ import {
   parseDoc,
 } from "../core/document";
 import { evaluateStack } from "../core/evaluate";
+import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
 
-export type Tool = "select" | "rect" | "ellipse" | "polygon" | "line" | "pen";
+export type Tool =
+  | "select"
+  | "rect"
+  | "ellipse"
+  | "polygon"
+  | "line"
+  | "pen"
+  | "text";
 
 export interface View {
   /** Canvas coordinate shown at the top-left corner of the viewport. */
@@ -307,6 +315,8 @@ export const useStore = create<State>((set, get) => ({
     get().updateObject(objectId, (o) => {
       const index = o.modifiers.findIndex((m) => m.id === modifierId);
       if (index < 0) return;
+      // without its font a text has no outlines yet; baking would erase it
+      if (o.shape.kind === "text" && !getFont(o.shape.font)) return;
       const baked = o.modifiers.slice(0, index + 1);
       o.shape = { kind: "path", pieces: evaluateStack(o.shape, baked) };
       // disabled modifiers above were not baked in, so they stay

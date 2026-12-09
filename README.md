@@ -20,9 +20,15 @@ Live: https://markus-ipse.github.io/SVG-tide/
 
 Each modifier can be renamed, disabled, collapsed, duplicated, reordered by dragging, removed, or applied (baked into the shape together with the modifiers above it).
 
+## Text and numbering
+
+Text is turned into letter outlines, so every modifier works on it (a Wave or Roughen on a heading, for example) and an exported SVG looks the same everywhere. Five free fonts are bundled: Inter (regular and bold), Lora, JetBrains Mono and Pacifico.
+
+Put `#` in a text to number the copies Array and Radial Array make: each copy shows the next number. Start, Step, Wrap after and Digits control the sequence. For a clock face: text `#` with Start 12 and Wrap after 12, then a Radial Array with 12 copies and "Rotate copies" off.
+
 ## Editor
 
-- Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P)
+- Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), text (T)
 - Resize and rotate handles act on the original shape; the modifiers follow
 - Scroll to pan, Ctrl/Cmd + scroll to zoom, Space + drag or middle mouse to pan
 - Undo/redo (Ctrl+Z / Ctrl+Shift+Z), duplicate (Ctrl+D), delete, arrow keys to nudge

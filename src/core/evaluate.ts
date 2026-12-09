@@ -1,7 +1,8 @@
-import { getModifier } from "../modifiers";
+import { ModifierDef, getModifier } from "../modifiers";
 import { Doc, ModifierInstance, SceneObject } from "./document";
 import { Geometry, bboxCenter, pathData } from "./geometry";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
+import { isNumbered } from "./text";
 import {
   Mat,
   Vec,
@@ -12,6 +13,39 @@ import {
   translation,
 } from "./vec";
 
+interface ActiveModifier {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  def: ModifierDef<any>;
+  params: ModifierInstance["params"];
+}
+
+/**
+ * Run the first `end` modifiers with copy numbers starting at `offset`.
+ * Returns the geometry and how many numbered copies it holds, so a
+ * duplicating modifier further down can continue the count: its copy j
+ * re-runs the stack above it starting at `offset + j * copies`.
+ */
+function run(
+  shape: Shape,
+  modifiers: ActiveModifier[],
+  end: number,
+  offset: number,
+): { geometry: Geometry; copies: number } {
+  let geometry = shapeToGeometry(shape, offset);
+  let copies = 1;
+  for (let i = 0; i < end; i++) {
+    const { def, params } = modifiers[i];
+    const before = copies;
+    let highest = 0;
+    geometry = def.apply(geometry, params, (j: number) => {
+      highest = Math.max(highest, j);
+      return run(shape, modifiers, i, offset + j * before).geometry;
+    });
+    copies = before * (highest + 1);
+  }
+  return { geometry, copies };
+}
+
 /**
  * Run a modifier stack over a base shape. Disabled and unknown modifiers are
  * skipped. The result is in the object's local coordinate space.
@@ -20,13 +54,15 @@ export function evaluateStack(
   shape: Shape,
   modifiers: ModifierInstance[],
 ): Geometry {
-  let geometry = shapeToGeometry(shape);
-  for (const modifier of modifiers) {
-    if (!modifier.enabled) continue;
-    const def = getModifier(modifier.type);
-    if (!def) continue;
-    geometry = def.apply(geometry, modifier.params);
+  const active: ActiveModifier[] = [];
+  for (const m of modifiers) {
+    const def = m.enabled ? getModifier(m.type) : undefined;
+    if (def) active.push({ def, params: m.params });
   }
+  if (isNumbered(shape)) return run(shape, active, active.length, 0).geometry;
+  // nothing differs between copies: duplicators reuse their input
+  let geometry = shapeToGeometry(shape);
+  for (const { def, params } of active) geometry = def.apply(geometry, params);
   return geometry;
 }
 

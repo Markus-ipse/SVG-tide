@@ -34,11 +34,17 @@ In this repo, commit directly to master: no feature branches or PRs. This overri
 ### Geometry model (`src/core/geometry.ts`)
 Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Subpath[]`, a `Subpath` is a start point plus `L`/`C` segments. A **Piece renders as one `<path>`** (so holes inside a piece work); duplicating modifiers append new pieces rather than merging subpaths, so overlapping copies don't cancel each other's fill. Base shapes (`rect`, `ellipse`, `polygon`, `path` in `shapes.ts`) are converted via `shapeToGeometry` before the stack runs.
 
+### Text and fonts (`core/text.ts`, `core/fonts.ts`)
+- Text is a `text` shape that `shapeToGeometry` turns into glyph outlines (opentype.js), always **one piece** per text. `x`/`y` is an anchor: the alignment point horizontally, the middle of the cap height vertically, so numbers centre on it.
+- Fonts are bundled WOFF files from `@fontsource/*` imported with `?url` (so the URL includes Vite's `/SVG-tide/` base). `main.tsx` awaits `loadFonts()` before the first render because all geometry code is synchronous; a font that fails to load gives empty text rather than an error. Tests register the same files from `node_modules` in `beforeAll`.
+- Selection bounds for text come from `textBounds` (glyphs plus line boxes), not the glyphs alone, so the box stays stable while typing.
+
 ### Modifier stack
 - `evaluateStack(shape, modifiers)` (`core/evaluate.ts`) runs enabled modifiers top to bottom; unknown types are skipped. Output is in the object's **local** space; the object's `x`/`y`/`rotation` are applied afterwards as an SVG `transform` (`objectMatrix`, `objectTransformAttr`).
 - A modifier is a `ModifierDef` built with `defineModifier` (`modifiers/types.ts`): `defaults(bbox)`, a pure `apply(geometry, params)`, a declarative `fields` list from which the properties panel UI is generated, and an optional `gizmo` (draggable on-canvas handle in local coordinates).
 - Adding a modifier: new file in `src/modifiers/`, add it to `MODIFIERS` in `modifiers/index.ts`, optionally an icon in `src/ui/icons.tsx`. Persisted params are validated against `fields` (min/max/integer/options) in `parseModifier`, so every persisted param must be declared as a field.
-- Duplicating modifiers must respect `MAX_PIECES` / `safeCount` so stacked arrays can't freeze the tab.
+- Duplicating modifiers must stay within `MAX_PIECES` and `MAX_POINTS` so stacked arrays or long texts can't freeze the tab: size the count with `safeCount(count, geometry)` and build copies with `addCopies`, which also stops at the point limit when numbered copies grow ("1" → "19999").
+- **Numbering** (`#` in a text): `apply` gets a third argument, `copy(i)`, the modifier's input as copy number i would see it. A duplicating modifier must fill copy i from `copy(i)` but measure all placement (bounds, centres) from `geometry` (copy 0), so wider numbers land on the same slots. For numbered text, `evaluateStack` re-runs the stack above the duplicator per copy and continues the count through nested duplicators in output order; for everything else `copy` just returns the input, so there is no extra cost. Mirror deliberately does not count.
 - "Apply" (`store.applyModifier`) bakes the stack up to and including that modifier into a `path` shape; disabled modifiers above it are kept.
 
 ### State and persistence (`src/state/store.ts`)

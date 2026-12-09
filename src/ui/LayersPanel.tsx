@@ -22,7 +22,7 @@ export function LayersPanel() {
     <Section title="Objects">
       {layers.length === 0 && (
         <p className="py-2 text-xs text-neutral-500">
-          Nothing here yet. Pick a shape tool and draw on the canvas.
+          Nothing here yet. Pick a shape or text tool and draw on the canvas.
         </p>
       )}
       <DragDropContext

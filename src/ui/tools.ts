@@ -7,4 +7,5 @@ export const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "polygon", label: "Polygon", key: "G" },
   { tool: "line", label: "Line", key: "L" },
   { tool: "pen", label: "Pen (click points, Enter to finish)", key: "P" },
+  { tool: "text", label: "Text (click to place)", key: "T" },
 ];

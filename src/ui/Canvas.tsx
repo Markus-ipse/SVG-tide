@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_STYLE, SceneObject } from "../core/document";
+import { DEFAULT_STYLE, SceneObject, TEXT_STYLE } from "../core/document";
 import {
   evaluateStack,
   objectCenter,
@@ -10,10 +10,12 @@ import {
 import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
 import { createId } from "../core/random";
 import { Shape, resizeShape, shapeBounds } from "../core/shapes";
+import { newText } from "../core/text";
 import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
 import { getModifier } from "../modifiers";
 import { Tool, useStore } from "../state/store";
 import { SelectionOverlay } from "./SelectionOverlay";
+import { focusTextField } from "./focus";
 
 type Drag =
   | {
@@ -351,6 +353,23 @@ export function Canvas() {
       } else {
         setPen([...pen, point]);
       }
+      return;
+    }
+
+    if (store.tool === "text") {
+      store.addObject({
+        id: createId(),
+        name: nextName("Text"),
+        visible: true,
+        x: point.x,
+        y: point.y,
+        rotation: 0,
+        shape: newText(),
+        style: { ...TEXT_STYLE },
+        modifiers: [],
+      });
+      store.setTool("select");
+      focusTextField();
       return;
     }
 

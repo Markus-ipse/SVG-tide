@@ -1,12 +1,11 @@
 import {
-  Geometry,
   bboxCenter,
   bboxHeight,
   bounds,
   transformGeometry,
 } from "../core/geometry";
 import { about, applyMat, rotation, toRadians, translation } from "../core/vec";
-import { defineModifier, safeCount } from "./types";
+import { addCopies, defineModifier, safeCount } from "./types";
 
 export const radial = defineModifier({
   type: "radial",
@@ -19,28 +18,21 @@ export const radial = defineModifier({
     centerY: Math.round(bbox.maxY + Math.max(20, bboxHeight(bbox) * 0.5)),
     rotateCopies: true,
   }),
-  apply(geometry, p) {
-    const count = safeCount(p.count, geometry.length);
+  apply(geometry, p, copy = () => geometry) {
+    const count = safeCount(p.count, geometry);
     const fullCircle = Math.abs(Math.abs(p.angle) - 360) < 1e-6;
     const step = count > 1 ? p.angle / (fullCircle ? count : count - 1) : 0;
     const pivot = { x: p.centerX, y: p.centerY };
     const center = bboxCenter(bounds(geometry));
-    const out: Geometry = [...geometry];
-    for (let i = 1; i < count; i++) {
+    return addCopies(geometry, count, (i) => {
       const spin = about(rotation(toRadians(step * i)), pivot);
-      if (p.rotateCopies) {
-        out.push(...transformGeometry(geometry, spin));
-      } else {
-        const moved = applyMat(spin, center);
-        out.push(
-          ...transformGeometry(
-            geometry,
-            translation(moved.x - center.x, moved.y - center.y),
-          ),
-        );
-      }
-    }
-    return out;
+      if (p.rotateCopies) return transformGeometry(copy(i), spin);
+      const moved = applyMat(spin, center);
+      return transformGeometry(
+        copy(i),
+        translation(moved.x - center.x, moved.y - center.y),
+      );
+    });
   },
   fields: [
     {

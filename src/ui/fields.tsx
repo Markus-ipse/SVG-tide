@@ -120,6 +120,41 @@ export function NumberField({
   );
 }
 
+/** Multi-line text input; grows with its content. */
+export function TextAreaField({
+  id,
+  label,
+  value,
+  maxLength,
+  onChange,
+}: {
+  id?: string;
+  label: string;
+  value: string;
+  maxLength?: number;
+  onChange(v: string): void;
+}) {
+  return (
+    <div className="flex items-start gap-2 py-0.5 text-xs">
+      <label htmlFor={id} className="w-24 shrink-0 pt-1 text-neutral-400">
+        {label}
+      </label>
+      <textarea
+        id={id}
+        aria-label={label}
+        rows={Math.min(8, Math.max(1, value.split("\n").length))}
+        className="min-w-0 flex-1 resize-none rounded bg-neutral-800 px-2 py-1 text-neutral-100 outline-none ring-1 ring-transparent hover:bg-neutral-700 focus:bg-neutral-950 focus:ring-orange-500"
+        value={value}
+        maxLength={maxLength}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") e.currentTarget.blur();
+        }}
+      />
+    </div>
+  );
+}
+
 export function Toggle({
   label,
   value,

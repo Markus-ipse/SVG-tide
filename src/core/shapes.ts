@@ -9,6 +9,7 @@ import {
   mapSubpath,
   polyline,
 } from "./geometry";
+import { TextShape, textBounds, textGeometry } from "./text";
 import { Vec } from "./vec";
 
 /** Base shapes, in the object's local coordinates (origin = object position). */
@@ -32,7 +33,8 @@ export type Shape =
       /** 0 = regular polygon, towards 1 = increasingly spiky star */
       inset: number;
     }
-  | { kind: "path"; pieces: Piece[] };
+  | { kind: "path"; pieces: Piece[] }
+  | TextShape;
 
 const KAPPA = 0.5522847498;
 
@@ -157,7 +159,8 @@ function polygonSubpath(
   return polyline(points, true);
 }
 
-export function shapeToGeometry(shape: Shape): Geometry {
+/** `index` is the copy number a numbered text (`#`) should show. */
+export function shapeToGeometry(shape: Shape, index = 0): Geometry {
   switch (shape.kind) {
     case "rect":
       return [
@@ -188,11 +191,13 @@ export function shapeToGeometry(shape: Shape): Geometry {
       ];
     case "path":
       return shape.pieces;
+    case "text":
+      return textGeometry(shape, index);
   }
 }
 
 export const shapeBounds = (shape: Shape): BBox =>
-  bounds(shapeToGeometry(shape));
+  shape.kind === "text" ? textBounds(shape) : bounds(shapeToGeometry(shape));
 
 /** Stretch a shape so that its bounding box `from` becomes `to`. */
 export function resizeShape(shape: Shape, from: BBox, to: BBox): Shape {
@@ -224,6 +229,21 @@ export function resizeShape(shape: Shape, from: BBox, to: BBox): Shape {
         ry: shape.ry * sy,
       };
     }
+    case "text": {
+      // taller → bigger text; wider than that → horizontal stretch
+      const size = Math.max(1, shape.size * sy);
+      const a = map({ x: shape.x, y: shape.y });
+      return {
+        ...shape,
+        x: a.x,
+        y: a.y,
+        size,
+        stretch: Math.min(
+          20,
+          Math.max(0.05, (shape.stretch * sx * shape.size) / size),
+        ),
+      };
+    }
     case "path":
       return {
         kind: "path",
@@ -239,4 +259,5 @@ export const SHAPE_LABELS: Record<Shape["kind"], string> = {
   ellipse: "Ellipse",
   polygon: "Polygon",
   path: "Path",
+  text: "Text",
 };
