@@ -14,6 +14,10 @@ import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
+import { getEffect } from "../effects";
+
+/** The two per-object lists that share one panel UI. */
+export type StackList = "modifiers" | "effects";
 
 export type Tool =
   | "select"
@@ -74,15 +78,18 @@ interface State {
   moveObject(from: number, to: number): void;
 
   addModifier(objectId: string, type: string): void;
-  updateModifier(
+  addEffect(objectId: string, type: string): void;
+  /** Edit one modifier or effect; `list` says which list it is in. */
+  updateItem(
+    list: StackList,
     objectId: string,
-    modifierId: string,
+    itemId: string,
     recipe: (m: ModifierInstance) => void,
     key?: string,
   ): void;
-  removeModifier(objectId: string, modifierId: string): void;
-  duplicateModifier(objectId: string, modifierId: string): void;
-  moveModifier(objectId: string, from: number, to: number): void;
+  removeItem(list: StackList, objectId: string, itemId: string): void;
+  duplicateItem(list: StackList, objectId: string, itemId: string): void;
+  moveItem(list: StackList, objectId: string, from: number, to: number): void;
   /** Bake the stack up to and including this modifier into the base shape. */
   applyModifier(objectId: string, modifierId: string): void;
 
@@ -250,6 +257,7 @@ export const useStore = create<State>((set, get) => ({
       y: source.y + 20,
     };
     copy.modifiers.forEach((m) => (m.id = createId()));
+    copy.effects.forEach((e) => (e.id = createId()));
     get().change((doc) => {
       doc.objects.splice(doc.objects.indexOf(find(doc, id)!) + 1, 0, copy);
     });
@@ -277,29 +285,44 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  updateModifier(objectId, modifierId, recipe, key) {
+  addEffect(objectId, type) {
+    const def = getEffect(type);
+    if (!def) return;
+    get().updateObject(objectId, (o) => {
+      o.effects.push({
+        id: createId(),
+        type,
+        name: def.label,
+        enabled: true,
+        expanded: true,
+        params: def.defaults(),
+      });
+    });
+  },
+
+  updateItem(list, objectId, itemId, recipe, key) {
     get().updateObject(
       objectId,
       (o) => {
-        const m = o.modifiers.find((m) => m.id === modifierId);
+        const m = o[list].find((m) => m.id === itemId);
         if (m) recipe(m);
       },
       key,
     );
   },
 
-  removeModifier(objectId, modifierId) {
+  removeItem(list, objectId, itemId) {
     get().updateObject(objectId, (o) => {
-      o.modifiers = o.modifiers.filter((m) => m.id !== modifierId);
+      o[list] = o[list].filter((m) => m.id !== itemId);
     });
   },
 
-  duplicateModifier(objectId, modifierId) {
+  duplicateItem(list, objectId, itemId) {
     get().updateObject(objectId, (o) => {
-      const index = o.modifiers.findIndex((m) => m.id === modifierId);
+      const index = o[list].findIndex((m) => m.id === itemId);
       if (index < 0) return;
-      const source = o.modifiers[index];
-      o.modifiers.splice(index + 1, 0, {
+      const source = o[list][index];
+      o[list].splice(index + 1, 0, {
         ...source,
         params: { ...source.params },
         id: createId(),
@@ -307,8 +330,8 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  moveModifier(objectId, from, to) {
-    get().updateObject(objectId, (o) => move(o.modifiers, from, to));
+  moveItem(list, objectId, from, to) {
+    get().updateObject(objectId, (o) => move(o[list], from, to));
   },
 
   applyModifier(objectId, modifierId) {

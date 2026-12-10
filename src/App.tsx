@@ -1,6 +1,6 @@
 import { Canvas } from "./ui/Canvas";
 import { LayersPanel } from "./ui/LayersPanel";
-import { ModifierStack } from "./ui/ModifierStack";
+import { EffectStack, ModifierStack } from "./ui/ModifierStack";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { Toolbar } from "./ui/Toolbar";
 import { TopBar } from "./ui/TopBar";
@@ -20,6 +20,7 @@ export default function App() {
           <LayersPanel />
           <PropertiesPanel />
           <ModifierStack />
+          <EffectStack />
         </aside>
       </div>
     </div>

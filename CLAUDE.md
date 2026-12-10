@@ -29,6 +29,7 @@ In this repo, commit directly to master: no feature branches or PRs. This overri
 - `src/ui` — React components; reads/writes the store.
 - `src/state/store.ts` — single zustand store: document, selection, tool, view, undo history, autosave.
 - `src/modifiers` — one file per modifier + registry (`index.ts`).
+- `src/effects` — one file per effect + registry; React-free like `core` and `modifiers`.
 - `src/core` — geometry, base shapes, stack evaluation, document parsing, SVG export.
 
 ### Geometry model (`src/core/geometry.ts`)
@@ -46,6 +47,12 @@ Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Su
 - Duplicating modifiers must stay within `MAX_PIECES` and `MAX_POINTS` so stacked arrays or long texts can't freeze the tab: size the count with `safeCount(count, geometry)` and build copies with `addCopies`, which also stops at the point limit when numbered copies grow ("1" → "19999").
 - **Numbering** (`#` in a text): `apply` gets a third argument, `copy(i)`, the modifier's input as copy number i would see it. A duplicating modifier must fill copy i from `copy(i)` but measure all placement (bounds, centres) from `geometry` (copy 0), so wider numbers land on the same slots. For numbered text, `evaluateStack` re-runs the stack above the duplicator per copy and continues the count through nested duplicators in output order; for everything else `copy` just returns the input, so there is no extra cost. Mirror deliberately does not count.
 - "Apply" (`store.applyModifier`) bakes the stack up to and including that modifier into a `path` shape; disabled modifiers above it are kept.
+
+### Effects (`src/effects`)
+- An object's `effects` list (same item shape as a modifier, `EffectInstance`) never touches geometry: `buildFilter` (`effects/filter.ts`) chains each enabled effect's SVG filter primitives (`fx0`, `fx1`, … each reading the previous result) into one `<filter>` on the object's inner `<g>`. `objectFilter` (`core/evaluate.ts`) is shared by the canvas and `exportSvg`, so both render the same filter.
+- The filter region is in the object's local units (`userSpaceOnUse`) and padded by each effect's `extent`, because SVG clips filters to a box that would cut off large blurs and far shadows. A new effect must report how far it can paint.
+- Adding an effect: new file with `defineEffect`, add it to `EFFECTS` in `effects/index.ts`, icon in `EFFECT_ICONS`. Params are validated against `fields` like modifiers; `color` fields must be `#rrggbb`.
+- The modifier and effect lists share one panel component (`ui/ModifierStack.tsx`, configured per list) and the store's `updateItem`/`removeItem`/`duplicateItem`/`moveItem`, which take the list name.
 
 ### State and persistence (`src/state/store.ts`)
 - All document edits go through `change(recipe, key?)` (immer `produce`). Pass a `key` to coalesce edits into one undo step: keys starting with `drag:` always merge with the previous edit of the same key; other keys merge only within `COALESCE_MS`. Don't mutate `doc` any other way or undo/autosave break.

@@ -26,6 +26,12 @@ Text is turned into letter outlines, so every modifier works on it (a Wave or Ro
 
 Put `#` in a text to number the copies Array and Radial Array make: each copy shows the next number. Start, Step, Wrap after and Digits control the sequence. For a clock face: text `#` with Start 12 and Wrap after 12, then a Radial Array with 12 copies and "Rotate copies" off.
 
+## Effects
+
+Effects change how the finished object looks, after all its modifiers: **Blur**, **Drop shadow**, **Glow** and **Grain** (a noise texture). They live in their own list below the modifiers and can be renamed, disabled, duplicated, reordered and removed the same way; each works on the result of the one above it. A shadow keeps its direction on the page when the object is rotated.
+
+Exported SVGs keep the effects as standard SVG filters. Browsers show them as in the editor; design tools such as Figma or Illustrator only partly support SVG filters, so effects may look different or be missing there.
+
 ## Editor
 
 - Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), text (T)
@@ -56,5 +62,6 @@ A modifier is a pure function from geometry to geometry plus a description of it
 
 - `src/core`: vectors, path geometry, base shapes, stack evaluation and SVG export (no React)
 - `src/modifiers`: one file per modifier, plus the registry
+- `src/effects`: one file per effect (each becomes SVG filter primitives), plus the registry
 - `src/state`: zustand store with undo history and autosave
 - `src/ui`: canvas, selection handles, panels

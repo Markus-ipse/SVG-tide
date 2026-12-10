@@ -10,8 +10,9 @@ import {
   Square2StackIcon,
   XMarkIcon,
 } from "@heroicons/react/20/solid";
-import { useEffect, useRef, useState } from "react";
-import { ModifierInstance } from "../core/document";
+import { ReactNode, useEffect, useRef, useState } from "react";
+import { ModifierInstance, SceneObject } from "../core/document";
+import { EFFECTS, getEffect } from "../effects";
 import {
   Field,
   MODIFIERS,
@@ -19,11 +20,65 @@ import {
   Params,
   getModifier,
 } from "../modifiers";
-import { useSelectedObject, useStore } from "../state/store";
-import { IconButton, NumberField, Section, Select, Toggle } from "./fields";
-import { MODIFIER_ICONS } from "./icons";
+import { StackList, useSelectedObject, useStore } from "../state/store";
+import {
+  ColorInput,
+  IconButton,
+  NumberField,
+  Section,
+  Select,
+  Toggle,
+} from "./fields";
+import { EFFECT_ICONS, MODIFIER_ICONS } from "./icons";
 
-function AddModifierMenu({ objectId }: { objectId: string }) {
+/** What differs between the modifier stack and the effect list. */
+interface StackConfig {
+  list: StackList;
+  title: string;
+  /** Singular, lower case: "modifier", "effect". */
+  noun: string;
+  defs: { type: string; label: string; description: string }[];
+  getDef(type: string): { fields: Field<Params>[] } | undefined;
+  icons: Record<string, ReactNode>;
+  add(objectId: string, type: string): void;
+  empty: string;
+  /** Modifiers can be baked into the shape; effects cannot. */
+  canApply: boolean;
+}
+
+const MODIFIER_STACK: StackConfig = {
+  list: "modifiers",
+  title: "Modifiers",
+  noun: "modifier",
+  defs: MODIFIERS,
+  getDef: getModifier,
+  icons: MODIFIER_ICONS,
+  add: (objectId, type) => useStore.getState().addModifier(objectId, type),
+  empty:
+    "Modifiers change the shape without destroying it. They run top to bottom, so order matters: drag them to reorder.",
+  canApply: true,
+};
+
+const EFFECT_STACK: StackConfig = {
+  list: "effects",
+  title: "Effects",
+  noun: "effect",
+  defs: EFFECTS,
+  getDef: getEffect,
+  icons: EFFECT_ICONS,
+  add: (objectId, type) => useStore.getState().addEffect(objectId, type),
+  empty:
+    "Effects like blur and shadows change how the finished object looks, after all modifiers. Each one works on the result of the one above it.",
+  canApply: false,
+};
+
+function AddMenu({
+  objectId,
+  config,
+}: {
+  objectId: string;
+  config: StackConfig;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -45,26 +100,26 @@ function AddModifierMenu({ objectId }: { objectId: string }) {
         onClick={() => setOpen(!open)}
         className="flex h-8 w-full items-center justify-center gap-1.5 rounded border border-neutral-700 bg-neutral-800 text-xs text-neutral-200 hover:border-neutral-600 hover:bg-neutral-700"
       >
-        <PlusIcon className="h-4 w-4" /> Add modifier
+        <PlusIcon className="h-4 w-4" /> Add {config.noun}
       </button>
       {open && (
         <ul
           role="menu"
           className="absolute inset-x-0 top-9 z-20 overflow-hidden rounded border border-neutral-700 bg-neutral-800 py-1 shadow-xl"
         >
-          {MODIFIERS.map((def) => (
+          {config.defs.map((def) => (
             <li key={def.type}>
               <button
                 type="button"
                 role="menuitem"
                 className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-orange-500/20"
                 onClick={() => {
-                  useStore.getState().addModifier(objectId, def.type);
+                  config.add(objectId, def.type);
                   setOpen(false);
                 }}
               >
                 <span className="h-5 w-5 shrink-0 text-orange-300 [&>svg]:h-5 [&>svg]:w-5">
-                  {MODIFIER_ICONS[def.type]}
+                  {config.icons[def.type]}
                 </span>
                 <span className="min-w-0">
                   <span className="block text-xs text-neutral-100">
@@ -116,6 +171,14 @@ function ModifierField({
           onChange={onChange}
         />
       );
+    case "color":
+      return (
+        <ColorInput
+          label={field.label}
+          value={String(value)}
+          onChange={onChange}
+        />
+      );
     case "select":
       return (
         <Select
@@ -128,23 +191,27 @@ function ModifierField({
   }
 }
 
-function ModifierPanel({
+function ItemPanel({
   objectId,
   modifier,
+  config,
   dragHandleProps,
 }: {
   objectId: string;
   modifier: ModifierInstance;
+  config: StackConfig;
   dragHandleProps: object | null | undefined;
 }) {
-  const def = getModifier(modifier.type);
+  const def = config.getDef(modifier.type);
   const store = useStore.getState;
+  const { list } = config;
   const update = (recipe: (m: ModifierInstance) => void, key?: string) =>
-    store().updateModifier(objectId, modifier.id, recipe, key);
+    store().updateItem(list, objectId, modifier.id, recipe, key);
 
   return (
     <div
-      data-modifier={modifier.type}
+      data-modifier={config.list === "modifiers" ? modifier.type : undefined}
+      data-effect={config.list === "effects" ? modifier.type : undefined}
       className={`rounded border border-neutral-700 ${modifier.enabled ? "" : "opacity-60"}`}
     >
       <header className="flex h-8 items-center gap-0.5 rounded-t bg-neutral-800 pl-1 pr-0.5">
@@ -168,10 +235,10 @@ function ModifierPanel({
           )}
         </button>
         <span className="h-4 w-4 shrink-0 text-orange-300 [&>svg]:h-4 [&>svg]:w-4">
-          {MODIFIER_ICONS[modifier.type]}
+          {config.icons[modifier.type]}
         </span>
         <input
-          aria-label="Modifier name"
+          aria-label={`${config.noun[0].toUpperCase()}${config.noun.slice(1)} name`}
           className="ml-1 min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-xs font-medium text-neutral-100 outline-none hover:bg-neutral-700 focus:bg-neutral-950"
           value={modifier.name}
           onChange={(e) =>
@@ -185,21 +252,23 @@ function ModifierPanel({
         >
           {modifier.enabled ? <EyeIcon /> : <EyeSlashIcon />}
         </IconButton>
-        <IconButton
-          title="Apply: bake this modifier (and those above it) into the shape"
-          onClick={() => store().applyModifier(objectId, modifier.id)}
-        >
-          <CheckIcon />
-        </IconButton>
+        {config.canApply && (
+          <IconButton
+            title="Apply: bake this modifier (and those above it) into the shape"
+            onClick={() => store().applyModifier(objectId, modifier.id)}
+          >
+            <CheckIcon />
+          </IconButton>
+        )}
         <IconButton
           title="Duplicate"
-          onClick={() => store().duplicateModifier(objectId, modifier.id)}
+          onClick={() => store().duplicateItem(list, objectId, modifier.id)}
         >
           <Square2StackIcon />
         </IconButton>
         <IconButton
           title="Remove"
-          onClick={() => store().removeModifier(objectId, modifier.id)}
+          onClick={() => store().removeItem(list, objectId, modifier.id)}
         >
           <XMarkIcon />
         </IconButton>
@@ -222,7 +291,7 @@ function ModifierPanel({
             ))
           ) : (
             <p className="text-xs text-neutral-500">
-              Unknown modifier “{modifier.type}” (ignored).
+              Unknown {config.noun} “{modifier.type}” (ignored).
             </p>
           )}
         </div>
@@ -231,17 +300,20 @@ function ModifierPanel({
   );
 }
 
-export function ModifierStack() {
-  const object = useSelectedObject();
-  if (!object) return null;
-
+function Stack({
+  object,
+  config,
+}: {
+  object: SceneObject;
+  config: StackConfig;
+}) {
+  const items = object[config.list];
   return (
-    <Section title="Modifiers">
-      <AddModifierMenu objectId={object.id} />
-      {object.modifiers.length === 0 ? (
+    <Section title={config.title}>
+      <AddMenu objectId={object.id} config={config} />
+      {items.length === 0 ? (
         <p className="pt-2 text-xs leading-relaxed text-neutral-500">
-          Modifiers change the shape without destroying it. They run top to
-          bottom, so order matters: drag them to reorder.
+          {config.empty}
         </p>
       ) : (
         <DragDropContext
@@ -249,7 +321,8 @@ export function ModifierStack() {
             if (result.destination) {
               useStore
                 .getState()
-                .moveModifier(
+                .moveItem(
+                  config.list,
                   object.id,
                   result.source.index,
                   result.destination.index,
@@ -257,14 +330,14 @@ export function ModifierStack() {
             }
           }}
         >
-          <Droppable droppableId="modifiers">
+          <Droppable droppableId={config.list}>
             {(drop) => (
               <div
                 ref={drop.innerRef}
                 {...drop.droppableProps}
                 className="pt-2"
               >
-                {object.modifiers.map((modifier, index) => (
+                {items.map((modifier, index) => (
                   <Draggable
                     key={modifier.id}
                     draggableId={modifier.id}
@@ -276,9 +349,10 @@ export function ModifierStack() {
                         {...drag.draggableProps}
                         className="pb-2"
                       >
-                        <ModifierPanel
+                        <ItemPanel
                           objectId={object.id}
                           modifier={modifier}
+                          config={config}
                           dragHandleProps={drag.dragHandleProps}
                         />
                       </div>
@@ -293,4 +367,14 @@ export function ModifierStack() {
       )}
     </Section>
   );
+}
+
+export function ModifierStack() {
+  const object = useSelectedObject();
+  return object ? <Stack object={object} config={MODIFIER_STACK} /> : null;
+}
+
+export function EffectStack() {
+  const object = useSelectedObject();
+  return object ? <Stack object={object} config={EFFECT_STACK} /> : null;
 }

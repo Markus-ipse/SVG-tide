@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { demoDoc } from "./demo";
 import { ModifierInstance, parseDoc } from "./document";
-import { evaluateStack, exportSvg } from "./evaluate";
+import { evaluateStack, exportSvg, objectFilter } from "./evaluate";
 import { bounds, pathData } from "./geometry";
 import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
 import { getModifier, MODIFIERS } from "../modifiers";
@@ -10,6 +10,7 @@ import { FONTS, registerFont } from "./fonts";
 import { TextShape, newText, numberLabel, textGeometry } from "./text";
 import { bboxCenter, bboxWidth, pointCount } from "./geometry";
 import { budgetSpacing, MAX_POINTS } from "../modifiers/types";
+import { MAX_FILTER_PAD } from "../effects/filter";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -369,5 +370,98 @@ describe("text", () => {
       font: "sans",
       size: 1,
     });
+  });
+});
+
+describe("effects", () => {
+  const withEffects = (effects: unknown[], extra: object = {}) =>
+    parseDoc({
+      objects: [
+        {
+          shape: { kind: "rect", width: 100, height: 50, radius: 0 },
+          style: { fill: "#ff0000", stroke: null },
+          effects,
+          ...extra,
+        },
+      ],
+    })!;
+
+  it("loads effects, repairing bad values and dropping unknown ones", () => {
+    const doc = withEffects([
+      { type: "blur", params: { amount: 1e9 } },
+      { type: "sparkle" },
+      { type: "shadow", params: { color: "url(#evil)", offsetX: 3 } },
+    ]);
+    const [o] = doc.objects;
+    expect(o.effects.map((e) => e.type)).toEqual(["blur", "shadow"]);
+    expect(o.effects[0].params.amount).toBe(500);
+    expect(o.effects[1].params.color).toBe("#000000");
+    expect(o.effects[1].params.offsetX).toBe(3);
+    // documents saved before effects existed load with none
+    expect(
+      parseDoc({ objects: [{ shape: rect }] })!.objects[0].effects,
+    ).toEqual([]);
+  });
+
+  it("exports effects as a filter that is not cut off", () => {
+    const doc = withEffects([{ type: "blur", params: { amount: 10 } }]);
+    const svg = exportSvg(doc);
+    expect(svg).toContain(
+      '<filter id="effects-1" filterUnits="userSpaceOnUse"',
+    );
+    expect(svg).toContain('stdDeviation="10"');
+    expect(svg).toContain('filter="url(#effects-1)"');
+    const filter = objectFilter(
+      doc.objects[0],
+      evaluateStack(doc.objects[0].shape, []),
+    )!;
+    // padded by the blur's reach (3σ) on every side
+    expect(filter.x).toBeLessThanOrEqual(-30);
+    expect(filter.width).toBeGreaterThanOrEqual(160);
+    // survives a save and load
+    expect(exportSvg(parseDoc(JSON.parse(JSON.stringify(doc)))!)).toBe(svg);
+  });
+
+  it("chains effects in order and skips disabled ones", () => {
+    const doc = withEffects([
+      { type: "glow" },
+      { type: "blur", enabled: false },
+      { type: "grain" },
+    ]);
+    const o = doc.objects[0];
+    const spec = objectFilter(o, evaluateStack(o.shape, []))!;
+    const blurs = spec.primitives.filter((p) => p.tag === "feGaussianBlur");
+    expect(blurs).toHaveLength(1); // the glow's own; the disabled blur is gone
+    const last = spec.primitives[spec.primitives.length - 1];
+    expect(last.attrs.in2).toBe("fx0"); // grain reads the glow's result
+    o.effects.forEach((e) => (e.enabled = false));
+    expect(objectFilter(o, evaluateStack(o.shape, []))).toBeNull();
+    expect(exportSvg(doc)).not.toContain("<defs>");
+  });
+
+  it("limits how far effects can reach, even from a hostile file", () => {
+    const doc = withEffects(
+      Array.from({ length: 50 }, () => ({
+        type: "shadow",
+        params: { offsetX: 1e6, offsetY: 1e6, blur: 1e6 },
+      })),
+    );
+    const o = doc.objects[0];
+    expect(o.effects[0].params.offsetX).toBe(1000);
+    const spec = objectFilter(o, evaluateStack(o.shape, []))!;
+    expect(spec.width).toBeLessThanOrEqual(100 + 2 * MAX_FILTER_PAD);
+  });
+
+  it("keeps a shadow's direction on the page when the object rotates", () => {
+    const doc = withEffects(
+      [{ type: "shadow", params: { offsetX: 6, offsetY: 0 } }],
+      { rotation: 90 },
+    );
+    const o = doc.objects[0];
+    const spec = objectFilter(o, evaluateStack(o.shape, []))!;
+    const offset = spec.primitives.find((p) => p.tag === "feOffset")!;
+    // local −y is page +x after a 90° turn
+    expect(offset.attrs.dx).toBeCloseTo(0);
+    expect(offset.attrs.dy).toBeCloseTo(-6);
   });
 });

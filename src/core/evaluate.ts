@@ -1,6 +1,7 @@
 import { ModifierDef, getModifier } from "../modifiers";
 import { Doc, ModifierInstance, SceneObject } from "./document";
-import { Geometry, bboxCenter, pathData } from "./geometry";
+import { buildFilter, filterMarkup, FilterSpec } from "../effects/filter";
+import { Geometry, bboxCenter, bounds, pathData } from "./geometry";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
 import {
@@ -87,6 +88,30 @@ export function rotateAboutCenter(o: SceneObject, degrees: number) {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
+/**
+ * The SVG filter for an object's effects, in its local space, or null when it
+ * has none. `geometry` is the evaluated stack; half the stroke is added so a
+ * thick outline's blur or shadow isn't cut off either.
+ */
+export function objectFilter(
+  o: SceneObject,
+  geometry: Geometry,
+): FilterSpec | null {
+  if (o.effects.length === 0) return null;
+  const box = bounds(geometry);
+  const s = o.style.stroke ? o.style.strokeWidth / 2 : 0;
+  return buildFilter(
+    o.effects,
+    {
+      minX: box.minX - s,
+      minY: box.minY - s,
+      maxX: box.maxX + s,
+      maxY: box.maxY + s,
+    },
+    o.rotation,
+  );
+}
+
 export function objectTransformAttr(o: SceneObject): string | undefined {
   const parts: string[] = [];
   if (o.x !== 0 || o.y !== 0)
@@ -108,8 +133,25 @@ export function exportSvg(doc: Doc): string {
       `  <rect width="100%" height="100%" fill="${escapeXml(doc.background)}"/>`,
     );
   }
-  for (const o of doc.objects) {
-    if (!o.visible) continue;
+  let filterCount = 0;
+  const visible = doc.objects
+    .filter((o) => o.visible)
+    .map((o) => {
+      const geometry = evaluateStack(o.shape, o.modifiers);
+      const filter = objectFilter(o, geometry);
+      const filterId = filter ? `effects-${++filterCount}` : null;
+      return { o, geometry, filter, filterId };
+    });
+  if (filterCount > 0) {
+    lines.push("  <defs>");
+    for (const { filter, filterId } of visible) {
+      if (filter && filterId) {
+        lines.push(filterMarkup(filterId, filter, "    "));
+      }
+    }
+    lines.push("  </defs>");
+  }
+  for (const { o, geometry, filterId } of visible) {
     const attrs = [
       `fill="${escapeXml(o.style.fill ?? "none")}"`,
       `stroke="${escapeXml(o.style.stroke ?? "none")}"`,
@@ -122,10 +164,11 @@ export function exportSvg(doc: Doc): string {
       );
     }
     if (o.style.opacity < 1) attrs.push(`opacity="${round(o.style.opacity)}"`);
+    if (filterId) attrs.push(`filter="url(#${filterId})"`);
     const transform = objectTransformAttr(o);
     if (transform) attrs.push(`transform="${transform}"`);
     lines.push(`  <g ${attrs.join(" ")}>`);
-    for (const piece of evaluateStack(o.shape, o.modifiers)) {
+    for (const piece of geometry) {
       lines.push(`    <path d="${pathData(piece)}"/>`);
     }
     lines.push(`  </g>`);

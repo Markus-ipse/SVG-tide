@@ -21,6 +21,8 @@ export type Field<P> =
       suffix?: string;
     })
   | (FieldBase<P> & { type: "boolean" })
+  /** A "#rrggbb" colour. */
+  | (FieldBase<P> & { type: "color" })
   | (FieldBase<P> & {
       type: "select";
       options: { value: string; label: string }[];

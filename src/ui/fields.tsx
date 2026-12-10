@@ -245,6 +245,30 @@ export function ColorField({
   );
 }
 
+/** A colour that is always set (no "none"), e.g. a shadow colour. */
+export function ColorInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange(v: string): void;
+}) {
+  return (
+    <Row label={label}>
+      <input
+        type="color"
+        aria-label={label}
+        className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+        value={/^#[0-9a-f]{6}$/i.test(value) ? value : "#000000"}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <span className="font-mono text-neutral-400">{value}</span>
+    </Row>
+  );
+}
+
 export function IconButton({
   title,
   onClick,

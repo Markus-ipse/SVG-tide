@@ -1,8 +1,18 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ReactNode,
+  createElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { FilterPrimitive, FilterSpec } from "../effects";
 import { DEFAULT_STYLE, SceneObject, TEXT_STYLE } from "../core/document";
 import {
   evaluateStack,
   objectCenter,
+  objectFilter,
   objectMatrix,
   objectTransformAttr,
   rotateAboutCenter,
@@ -135,6 +145,40 @@ const TOOL_NAMES: Partial<Record<Tool, string>> = {
   line: "Line",
 };
 
+/** React attribute names for the hyphenated SVG ones effects use. */
+const REACT_ATTRS: Record<string, string> = {
+  "flood-color": "floodColor",
+  "flood-opacity": "floodOpacity",
+};
+
+const primitiveElement = (p: FilterPrimitive, key: number): ReactNode =>
+  createElement(
+    p.tag,
+    {
+      key,
+      ...Object.fromEntries(
+        Object.entries(p.attrs).map(([k, v]) => [REACT_ATTRS[k] ?? k, v]),
+      ),
+    },
+    p.children?.map(primitiveElement),
+  );
+
+function FilterView({ id, spec }: { id: string; spec: FilterSpec }) {
+  return (
+    <filter
+      id={id}
+      filterUnits="userSpaceOnUse"
+      colorInterpolationFilters="sRGB"
+      x={spec.x}
+      y={spec.y}
+      width={spec.width}
+      height={spec.height}
+    >
+      {spec.primitives.map(primitiveElement)}
+    </filter>
+  );
+}
+
 const ObjectView = memo(function ObjectView({
   object,
   zoom,
@@ -142,17 +186,32 @@ const ObjectView = memo(function ObjectView({
   object: SceneObject;
   zoom: number;
 }) {
-  const pieces = useMemo(
-    () =>
-      evaluateStack(object.shape, object.modifiers).map((piece: Piece) =>
-        pathData(piece),
-      ),
+  const geometry = useMemo(
+    () => evaluateStack(object.shape, object.modifiers),
     [object.shape, object.modifiers],
   );
+  const pieces = useMemo(
+    () => geometry.map((piece: Piece) => pathData(piece)),
+    [geometry],
+  );
   const { style } = object;
+  const filter = useMemo(
+    () => objectFilter(object, geometry),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      geometry,
+      object.effects,
+      object.rotation,
+      style.stroke,
+      style.strokeWidth,
+    ],
+  );
+  const filterId = `effects-${object.id}`;
   return (
     <g data-object-id={object.id} transform={objectTransformAttr(object)}>
+      {filter && <FilterView id={filterId} spec={filter} />}
       <g
+        filter={filter ? `url(#${filterId})` : undefined}
         fill={style.fill ?? "none"}
         stroke={style.stroke ?? "none"}
         strokeWidth={style.strokeWidth}
@@ -279,6 +338,7 @@ export function Canvas() {
         ? { ...DEFAULT_STYLE }
         : { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 },
       modifiers: [],
+      effects: [],
     });
     store.setTool("select");
   };
@@ -367,6 +427,7 @@ export function Canvas() {
         shape: newText(),
         style: { ...TEXT_STYLE },
         modifiers: [],
+        effects: [],
       });
       store.setTool("select");
       focusTextField();
@@ -389,6 +450,7 @@ export function Canvas() {
               ? { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 }
               : { ...DEFAULT_STYLE },
           modifiers: [],
+          effects: [],
         },
         key,
       );
@@ -538,7 +600,8 @@ export function Canvas() {
       }
       case "gizmo": {
         const local = applyMat(d.toLocal, point);
-        store.updateModifier(
+        store.updateItem(
+          "modifiers",
           d.id,
           d.modifierId,
           (m) => {

@@ -41,6 +41,7 @@ function object(
     shape,
     style,
     modifiers: stack,
+    effects: [],
   };
 }
 

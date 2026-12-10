@@ -105,3 +105,58 @@ export const MODIFIER_ICONS: Record<string, ReactNode> = {
     </>,
   ),
 };
+
+export const EFFECT_ICONS: Record<string, ReactNode> = {
+  blur: icon(
+    <>
+      <circle cx="10" cy="10" r="3" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="10" r="5.5" strokeDasharray="1.5 2" opacity="0.7" />
+      <circle cx="10" cy="10" r="8" strokeDasharray="1 2.5" opacity="0.4" />
+    </>,
+  ),
+  shadow: icon(
+    <>
+      <rect
+        x="6"
+        y="6"
+        width="10"
+        height="10"
+        rx="1.5"
+        fill="currentColor"
+        stroke="none"
+        opacity="0.4"
+      />
+      <rect x="3.5" y="3.5" width="10" height="10" rx="1.5" />
+    </>,
+  ),
+  glow: icon(
+    <>
+      <circle cx="10" cy="10" r="3.5" fill="currentColor" stroke="none" />
+      <path d="M10 2v2.5M10 15.5V18M2 10h2.5M15.5 10H18M4.3 4.3l1.8 1.8M13.9 13.9l1.8 1.8M4.3 15.7l1.8-1.8M13.9 6.1l1.8-1.8" />
+    </>,
+  ),
+  grain: icon(
+    <>
+      <rect x="3" y="3" width="14" height="14" rx="2" />
+      {[
+        [6, 6],
+        [10, 7],
+        [14, 6],
+        [7, 10],
+        [12, 11],
+        [6, 14],
+        [10, 14],
+        [14, 13],
+      ].map(([x, y]) => (
+        <circle
+          key={`${x}-${y}`}
+          cx={x}
+          cy={y}
+          r="0.9"
+          fill="currentColor"
+          stroke="none"
+        />
+      ))}
+    </>,
+  ),
+};

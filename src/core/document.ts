@@ -1,5 +1,7 @@
-import { ParamValue } from "../modifiers/types";
+import { Field, ParamValue, Params } from "../modifiers/types";
 import { getModifier } from "../modifiers";
+import { getEffect } from "../effects";
+import { isHexColor } from "../effects/types";
 import { Piece, Segment, Subpath } from "./geometry";
 import { DEFAULT_FONT, isFontId } from "./fonts";
 import { createId } from "./random";
@@ -23,6 +25,9 @@ export interface ModifierInstance {
   params: Record<string, ParamValue>;
 }
 
+/** An effect in an object's effect list: same fields as a modifier instance. */
+export type EffectInstance = ModifierInstance;
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -36,6 +41,11 @@ export interface SceneObject {
   style: Style;
   /** Evaluated top to bottom, exactly like Blender's modifier stack. */
   modifiers: ModifierInstance[];
+  /**
+   * Look of the finished object (blur, shadow, …), applied after the
+   * modifier stack as one SVG filter; same shape as a modifier instance.
+   */
+  effects: EffectInstance[];
 }
 
 export interface Doc {
@@ -173,19 +183,32 @@ function parseShape(v: unknown): Shape | null {
   }
 }
 
-function parseModifier(v: unknown): ModifierInstance | null {
+/** A modifier or effect, validated against its definition's fields. */
+interface ItemDef {
+  label: string;
+  fields: Field<Params>[];
+  /** Fresh default params, overwritten field by field from the input. */
+  params: Params;
+}
+
+function parseStackItem(
+  v: unknown,
+  lookup: (type: string) => ItemDef | undefined,
+): ModifierInstance | null {
   if (!isRecord(v) || typeof v.type !== "string") return null;
-  const def = getModifier(v.type);
+  const def = lookup(v.type);
   if (!def) return null;
   const raw = isRecord(v.params) ? v.params : {};
-  const params = def.defaults({ minX: 0, minY: 0, maxX: 0, maxY: 0 });
+  const params = def.params;
   for (const field of def.fields) {
     const value = raw[field.key];
     if (field.type === "number") {
-      const n = finite(value, params[field.key], field.min, field.max);
+      const n = finite(value, Number(params[field.key]), field.min, field.max);
       params[field.key] = field.integer ? Math.round(n) : n;
     } else if (field.type === "boolean") {
       if (typeof value === "boolean") params[field.key] = value;
+    } else if (field.type === "color") {
+      if (isHexColor(value)) params[field.key] = value;
     } else if (field.options.some((o) => o.value === value)) {
       params[field.key] = value as string;
     }
@@ -199,6 +222,26 @@ function parseModifier(v: unknown): ModifierInstance | null {
     params,
   };
 }
+
+const parseModifier = (v: unknown) =>
+  parseStackItem(v, (type) => {
+    const def = getModifier(type);
+    return (
+      def && {
+        label: def.label,
+        fields: def.fields,
+        params: def.defaults({ minX: 0, minY: 0, maxX: 0, maxY: 0 }),
+      }
+    );
+  });
+
+const parseEffect = (v: unknown) =>
+  parseStackItem(v, (type) => {
+    const def = getEffect(type);
+    return (
+      def && { label: def.label, fields: def.fields, params: def.defaults() }
+    );
+  });
 
 /**
  * Rebuild a document from untrusted data (a project file or localStorage),
@@ -232,6 +275,9 @@ export function parseDoc(value: unknown): Doc | null {
       )
         .map(parseModifier)
         .filter((m): m is ModifierInstance => m !== null),
+      effects: (Array.isArray(raw.effects) ? raw.effects.slice(0, 50) : [])
+        .map(parseEffect)
+        .filter((e): e is EffectInstance => e !== null),
     });
   }
   return {
