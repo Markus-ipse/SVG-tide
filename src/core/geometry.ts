@@ -223,6 +223,20 @@ export function pathData(piece: Piece): string {
     .join("");
 }
 
+/** Total outline length of every subpath, closing edges included. */
+export function geometryLength(geometry: Geometry): number {
+  let length = 0;
+  for (const piece of geometry)
+    for (const sub of piece) {
+      let from = sub.start;
+      for (const seg of explicitSegments(sub)) {
+        length += segmentLength(from, seg);
+        from = seg.to;
+      }
+    }
+  return length;
+}
+
 export const pointCount = (geometry: Geometry) =>
   geometry.reduce(
     (total, piece) =>

@@ -1,6 +1,6 @@
 import { polyline, resample, smoothThrough } from "../core/geometry";
 import { createRandom } from "../core/random";
-import { defineModifier } from "./types";
+import { budgetSpacing, defineModifier } from "./types";
 
 export const roughen = defineModifier({
   type: "roughen",
@@ -9,7 +9,7 @@ export const roughen = defineModifier({
   defaults: () => ({ amount: 4, detail: 24, seed: 1, smooth: true }),
   apply(geometry, p) {
     const random = createRandom(p.seed);
-    const detail = Math.max(2, p.detail);
+    const detail = budgetSpacing(geometry, Math.max(2, p.detail));
     return geometry.map((piece) =>
       piece.map((sub) => {
         const points = resample(sub, detail).map((v, i, all) => {

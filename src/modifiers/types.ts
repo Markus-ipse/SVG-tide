@@ -1,4 +1,4 @@
-import { BBox, Geometry, pointCount } from "../core/geometry";
+import { BBox, Geometry, geometryLength, pointCount } from "../core/geometry";
 import { Vec } from "../core/vec";
 
 export type ParamValue = number | boolean | string;
@@ -69,6 +69,18 @@ export const MAX_PIECES = 20000;
  * limit: one piece can be a long text with thousands of points.
  */
 export const MAX_POINTS = 200000;
+
+/**
+ * The point spacing to resample `geometry` at: `spacing`, or wider when
+ * `spacing` would give more than MAX_POINTS points (a fine Wave or Roughen on
+ * a long text), so the result gets coarser instead of freezing the tab.
+ * `resample` adds up to one point per segment on top of length / spacing.
+ */
+export const budgetSpacing = (geometry: Geometry, spacing: number) =>
+  Math.max(
+    spacing,
+    geometryLength(geometry) / Math.max(1, MAX_POINTS - pointCount(geometry)),
+  );
 
 /**
  * Clamp a copy count so `count` copies of `geometry` stay within MAX_PIECES

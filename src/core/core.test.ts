@@ -9,7 +9,7 @@ import { getModifier, MODIFIERS } from "../modifiers";
 import { FONTS, registerFont } from "./fonts";
 import { TextShape, newText, numberLabel, textGeometry } from "./text";
 import { bboxCenter, bboxWidth, pointCount } from "./geometry";
-import { MAX_POINTS } from "../modifiers/types";
+import { budgetSpacing, MAX_POINTS } from "../modifiers/types";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -317,6 +317,22 @@ describe("text", () => {
       textMod(shape, "array", { count: 20000 }),
     ]);
     expect(pointCount(counted)).toBeLessThanOrEqual(MAX_POINTS);
+  });
+
+  it("keeps Wave and Roughen within the point limit on huge text", () => {
+    const huge = { ...newText("W".repeat(2000)), size: 5000 };
+    for (const [type, params] of [
+      ["wave", { wavelength: 2 }],
+      ["roughen", { detail: 2 }],
+    ] as const) {
+      const out = evaluateStack(huge, [textMod(huge, type, params)]);
+      // resample may add one point per input segment on top of the budget
+      expect(pointCount(out)).toBeLessThanOrEqual(
+        MAX_POINTS + pointCount(shapeToGeometry(huge)),
+      );
+    }
+    // shapes well under the limit keep the spacing asked for
+    expect(budgetSpacing(shapeToGeometry(newText("Hi")), 2)).toBe(2);
   });
 
   it("resizes text by changing its size and stretch", () => {

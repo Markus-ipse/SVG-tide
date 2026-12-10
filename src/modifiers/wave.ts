@@ -1,6 +1,6 @@
 import { polyline, resample } from "../core/geometry";
 import { toRadians } from "../core/vec";
-import { defineModifier } from "./types";
+import { budgetSpacing, defineModifier } from "./types";
 
 export const wave = defineModifier({
   type: "wave",
@@ -16,10 +16,11 @@ export const wave = defineModifier({
     const wavelength = Math.max(2, Math.abs(p.wavelength));
     const phase = toRadians(p.phase);
     const k = (Math.PI * 2) / wavelength;
+    const spacing = budgetSpacing(geometry, wavelength / 16);
     return geometry.map((piece) =>
       piece.map((sub) =>
         polyline(
-          resample(sub, wavelength / 16).map((v) =>
+          resample(sub, spacing).map((v) =>
             p.direction === "vertical"
               ? { x: v.x, y: v.y + p.amplitude * Math.sin(v.x * k + phase) }
               : { x: v.x + p.amplitude * Math.sin(v.y * k + phase), y: v.y },
