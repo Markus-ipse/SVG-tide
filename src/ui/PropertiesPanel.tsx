@@ -11,6 +11,7 @@ import {
   Section,
   Select,
   TextAreaField,
+  Toggle,
 } from "./fields";
 import { TEXT_FIELD_ID } from "./focus";
 
@@ -21,6 +22,7 @@ function ShapeFields({ object }: { object: SceneObject }) {
       .getState()
       .updateObject(id, (o) => recipe(o.shape as S), `${id}:shape:${key}`);
   type Of<K extends Shape["kind"]> = Extract<Shape, { kind: K }>;
+  const selectedPoint = useStore((s) => s.selectedPoint);
 
   switch (shape.kind) {
     case "rect":
@@ -209,6 +211,70 @@ function ShapeFields({ object }: { object: SceneObject }) {
             <p className="pt-2 text-xs leading-relaxed text-neutral-500">
               Put # in the text to number the copies made by Array or Radial
               Array.
+            </p>
+          )}
+        </>
+      );
+    }
+    case "spline": {
+      type S = Of<"spline">;
+      const index =
+        selectedPoint !== null && selectedPoint < shape.points.length
+          ? selectedPoint
+          : null;
+      const point = index === null ? null : shape.points[index];
+      const setPoint = (
+        key: string,
+        recipe: (p: S["points"][number]) => void,
+      ) =>
+        set<S>(`p${index}:${key}`, (s) => {
+          const p = index === null ? undefined : s.points[index];
+          if (p) recipe(p);
+        });
+      return (
+        <>
+          <NumberField
+            label="Smoothness"
+            value={shape.smoothness}
+            min={0}
+            max={2}
+            step={0.05}
+            onChange={(v) => set<S>("smooth", (s) => void (s.smoothness = v))}
+          />
+          {shape.points.length >= 3 && (
+            <Toggle
+              label="Closed"
+              value={shape.closed}
+              onChange={(v) => set<S>("closed", (s) => void (s.closed = v))}
+            />
+          )}
+          {point && index !== null ? (
+            <>
+              <p className="pt-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                Point {index + 1} of {shape.points.length}
+              </p>
+              <NumberField
+                label="Point X"
+                value={point.x}
+                onChange={(v) => setPoint("x", (p) => void (p.x = v))}
+              />
+              <NumberField
+                label="Point Y"
+                value={point.y}
+                onChange={(v) => setPoint("y", (p) => void (p.y = v))}
+              />
+              <Toggle
+                label="Corner"
+                value={point.corner}
+                onChange={(v) => setPoint("corner", (p) => void (p.corner = v))}
+              />
+            </>
+          ) : (
+            <p className="pt-2 text-xs leading-relaxed text-neutral-500">
+              {shape.points.length} points. Drag a point to move it,
+              double-click the outline to add one, double-click a point to
+              switch between corner and smooth, and press Delete to remove the
+              selected point.
             </p>
           )}
         </>

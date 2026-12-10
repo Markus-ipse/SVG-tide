@@ -9,6 +9,7 @@ import {
   mapSubpath,
   polyline,
 } from "./geometry";
+import { SplineShape, splineSubpath } from "./spline";
 import { TextShape, textBounds, textGeometry } from "./text";
 import { Vec } from "./vec";
 
@@ -34,6 +35,7 @@ export type Shape =
       inset: number;
     }
   | { kind: "path"; pieces: Piece[] }
+  | SplineShape
   | TextShape;
 
 const KAPPA = 0.5522847498;
@@ -191,6 +193,8 @@ export function shapeToGeometry(shape: Shape, index = 0): Geometry {
       ];
     case "path":
       return shape.pieces;
+    case "spline":
+      return [[splineSubpath(shape)]];
     case "text":
       return textGeometry(shape, index);
   }
@@ -251,6 +255,11 @@ export function resizeShape(shape: Shape, from: BBox, to: BBox): Shape {
           piece.map((sub) => mapSubpath(sub, map)),
         ),
       };
+    case "spline":
+      return {
+        ...shape,
+        points: shape.points.map((p) => ({ ...map(p), corner: p.corner })),
+      };
   }
 }
 
@@ -259,5 +268,6 @@ export const SHAPE_LABELS: Record<Shape["kind"], string> = {
   ellipse: "Ellipse",
   polygon: "Polygon",
   path: "Path",
+  spline: "Path",
   text: "Text",
 };

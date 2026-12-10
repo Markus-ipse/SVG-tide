@@ -3,6 +3,7 @@ import { objectTransformAttr } from "../core/evaluate";
 import { pathData } from "../core/geometry";
 import { shapeBounds, shapeToGeometry } from "../core/shapes";
 import { getModifier } from "../modifiers";
+import { useStore } from "../state/store";
 
 const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
@@ -31,7 +32,17 @@ export function SelectionOverlay({
   zoom: number;
 }) {
   const px = 1 / zoom;
-  const box = shapeBounds(object.shape);
+  const selectedPoint = useStore((s) => s.selectedPoint);
+  const shapeBox = shapeBounds(object.shape);
+  // a path's points sit on its bounding box, so push the resize box out a
+  // little to keep its handles clear of the point handles
+  const pad = object.shape.kind === "spline" ? 12 * px : 0;
+  const box = {
+    minX: shapeBox.minX - pad,
+    minY: shapeBox.minY - pad,
+    maxX: shapeBox.maxX + pad,
+    maxY: shapeBox.maxY + pad,
+  };
   const midX = (box.minX + box.maxX) / 2;
   const midY = (box.minY + box.maxY) / 2;
   const outline = shapeToGeometry(object.shape).map(pathData).join("");
@@ -93,6 +104,39 @@ export function SelectionOverlay({
           style={{ cursor }}
         />
       ))}
+
+      {/* path points: diamonds are corners, circles smooth points */}
+      {object.shape.kind === "spline" &&
+        object.shape.points.map((p, i) => {
+          const selected = i === selectedPoint;
+          const r = (selected ? 5 : 4) * px;
+          const common = {
+            fill: selected ? ACCENT : "#fff",
+            stroke: ACCENT,
+            strokeWidth: 1.5 * px,
+          };
+          return (
+            <g key={i} data-point={i} style={{ cursor: "move" }}>
+              <title>
+                Drag to move · double-click for a{" "}
+                {p.corner ? "smooth point" : "corner"} · Delete removes it
+              </title>
+              <circle cx={p.x} cy={p.y} r={9 * px} fill="transparent" />
+              {p.corner ? (
+                <rect
+                  x={p.x - r}
+                  y={p.y - r}
+                  width={2 * r}
+                  height={2 * r}
+                  transform={`rotate(45 ${p.x} ${p.y})`}
+                  {...common}
+                />
+              ) : (
+                <circle cx={p.x} cy={p.y} r={r} {...common} />
+              )}
+            </g>
+          );
+        })}
 
       {/* modifier gizmos, on top so they stay reachable */}
       {object.modifiers.map((m) => {

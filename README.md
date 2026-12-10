@@ -34,7 +34,9 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
 
 ## Editor
 
-- Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), text (T)
+- Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), curve (S), text (T)
+- Pen and Curve: click points, then press Enter, double-click, or click the first point to close the shape. Pen makes sharp corners, Curve a smooth line through the points.
+- Paths stay editable: select one to drag its points, double-click the outline to add a point, double-click a point to switch between corner (diamond) and smooth (circle), and press Delete to remove the selected point. Smoothness and Closed are in the properties panel.
 - Resize and rotate handles act on the original shape; the modifiers follow
 - Scroll to pan, Ctrl/Cmd + scroll to zoom, Space + drag or middle mouse to pan
 - Undo/redo (Ctrl+Z / Ctrl+Shift+Z), duplicate (Ctrl+D), delete, arrow keys to nudge

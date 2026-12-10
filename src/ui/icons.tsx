@@ -51,6 +51,14 @@ export const TOOL_ICONS: Record<Tool, ReactNode> = {
       <circle cx="9.5" cy="10.5" r="1.2" />
     </>,
   ),
+  curve: icon(
+    <>
+      <path d="M3 15c2.500-9 5-9 7-4.500s4.500 4.500 7-4" />
+      <circle cx="3" cy="15" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="10.5" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="17" cy="6.500" r="1.3" fill="currentColor" stroke="none" />
+    </>,
+  ),
   text: icon(
     <>
       <path d="M4 5.500V4h12v1.500M10 4v12M7.5 16h5" />

@@ -2,10 +2,11 @@ import { Field, ParamValue, Params } from "../modifiers/types";
 import { getModifier } from "../modifiers";
 import { getEffect } from "../effects";
 import { isHexColor } from "../effects/types";
-import { Piece, Segment, Subpath } from "./geometry";
+import { Piece, Segment, Subpath, pointCount } from "./geometry";
 import { DEFAULT_FONT, isFontId } from "./fonts";
 import { createId } from "./random";
 import { MAX_TEXT_LENGTH } from "./text";
+import { MAX_SPLINE_POINTS, MIN_SPLINE_POINTS, SplinePoint } from "./spline";
 import { Shape } from "./shapes";
 import { Vec } from "./vec";
 
@@ -77,6 +78,9 @@ export const emptyDoc = (): Doc => ({
   background: "#ffffff",
   objects: [],
 });
+
+/** Most drawn points (paths and curves) a loaded document may hold in total. */
+export const MAX_DOC_POINTS = 500000;
 
 const finite = (v: unknown, fallback: number, min = -1e6, max = 1e6) =>
   typeof v === "number" && Number.isFinite(v)
@@ -156,6 +160,22 @@ function parseShape(v: unknown): Shape | null {
         pieces.push(subpaths as Subpath[]);
       }
       return { kind: "path", pieces };
+    }
+    case "spline": {
+      if (!Array.isArray(v.points)) return null;
+      const points: SplinePoint[] = [];
+      for (const raw of v.points.slice(0, MAX_SPLINE_POINTS)) {
+        const p = parsePoint(raw);
+        if (!p) return null;
+        points.push({ ...p, corner: isRecord(raw) && raw.corner === true });
+      }
+      if (points.length < MIN_SPLINE_POINTS) return null;
+      return {
+        kind: "spline",
+        points,
+        closed: v.closed === true && points.length >= 3,
+        smoothness: finite(v.smoothness, 1, 0, 2),
+      };
     }
     case "text": {
       const int = (x: unknown, fallback: number, min: number, max: number) =>
@@ -250,10 +270,20 @@ const parseEffect = (v: unknown) =>
 export function parseDoc(value: unknown): Doc | null {
   if (!isRecord(value) || !Array.isArray(value.objects)) return null;
   const objects: SceneObject[] = [];
+  let points = 0;
   for (const raw of value.objects.slice(0, 5000)) {
     if (!isRecord(raw)) continue;
     const shape = parseShape(raw.shape);
     if (!shape) continue;
+    // drawn paths carry their own points; past the budget, drop the rest
+    // rather than freeze the tab on a huge or hostile file
+    points +=
+      shape.kind === "spline"
+        ? shape.points.length
+        : shape.kind === "path"
+          ? pointCount(shape.pieces)
+          : 0;
+    if (points > MAX_DOC_POINTS) break;
     const style = isRecord(raw.style) ? raw.style : {};
     objects.push({
       id: createId(),

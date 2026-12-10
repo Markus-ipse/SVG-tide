@@ -26,6 +26,7 @@ export type Tool =
   | "polygon"
   | "line"
   | "pen"
+  | "curve"
   | "text";
 
 export interface View {
@@ -43,6 +44,8 @@ const COALESCE_MS = 1200;
 interface State {
   doc: Doc;
   selectedId: string | null;
+  /** Index of the selected point of a selected path, for point editing. */
+  selectedPoint: number | null;
   tool: Tool;
   view: View;
   viewport: { width: number; height: number };
@@ -61,6 +64,7 @@ interface State {
   redo(): void;
 
   select(id: string | null): void;
+  selectPoint(index: number | null): void;
   setTool(tool: Tool): void;
   setView(view: View): void;
   setViewport(width: number, height: number): void;
@@ -127,6 +131,7 @@ const move = <T>(list: T[], from: number, to: number) => {
 export const useStore = create<State>((set, get) => ({
   doc: loadInitialDoc(),
   selectedId: null,
+  selectedPoint: null,
   tool: "select",
   view: { x: -40, y: -40, zoom: 1 },
   viewport: { width: 0, height: 0 },
@@ -167,6 +172,8 @@ export const useStore = create<State>((set, get) => ({
         coalesceKey: null,
         selectedId:
           s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+        // the points may have changed under the old index
+        selectedPoint: null,
       };
     });
   },
@@ -182,12 +189,19 @@ export const useStore = create<State>((set, get) => ({
         coalesceKey: null,
         selectedId:
           s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+        // the points may have changed under the old index
+        selectedPoint: null,
       };
     });
   },
 
-  select: (id) => set({ selectedId: id }),
-  setTool: (tool) => set({ tool }),
+  select: (id) =>
+    set((s) => ({
+      selectedId: id,
+      selectedPoint: id === s.selectedId ? s.selectedPoint : null,
+    })),
+  selectPoint: (index) => set({ selectedPoint: index }),
+  setTool: (tool) => set({ tool, selectedPoint: null }),
   setView: (view) => set({ view }),
   setViewport: (width, height) => set({ viewport: { width, height } }),
 
@@ -236,7 +250,7 @@ export const useStore = create<State>((set, get) => ({
     get().change((doc) => {
       doc.objects.push(object);
     }, key);
-    set({ selectedId: object.id });
+    set({ selectedId: object.id, selectedPoint: null });
   },
 
   removeObject(id) {
@@ -261,7 +275,7 @@ export const useStore = create<State>((set, get) => ({
     get().change((doc) => {
       doc.objects.splice(doc.objects.indexOf(find(doc, id)!) + 1, 0, copy);
     });
-    set({ selectedId: copy.id });
+    set({ selectedId: copy.id, selectedPoint: null });
   },
 
   moveObject(from, to) {
@@ -354,7 +368,7 @@ export const useStore = create<State>((set, get) => ({
     get().change((draft) => {
       Object.assign(draft, doc);
     });
-    set({ selectedId: null });
+    set({ selectedId: null, selectedPoint: null });
     get().fitView();
   },
 }));

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { removePoint } from "../core/spline";
 import { useStore } from "../state/store";
 import { TOOLS } from "./tools";
 
@@ -39,11 +40,25 @@ export function useShortcuts() {
 
       if ((key === "delete" || key === "backspace") && s.selectedId) {
         e.preventDefault();
+        // with a path point selected, Delete removes that point, not the object
+        const o = s.doc.objects.find((o) => o.id === s.selectedId);
+        const point = s.selectedPoint;
+        if (o?.shape.kind === "spline" && point !== null) {
+          if (point < o.shape.points.length) {
+            s.updateObject(o.id, (o) => {
+              if (o.shape.kind === "spline")
+                o.shape = removePoint(o.shape, point);
+            });
+          }
+          s.selectPoint(null);
+          return;
+        }
         s.removeObject(s.selectedId);
         return;
       }
       if (key === "escape") {
         if (s.tool !== "select") s.setTool("select");
+        else if (s.selectedPoint !== null) s.selectPoint(null);
         else s.select(null);
         return;
       }

@@ -1,13 +1,20 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { demoDoc } from "./demo";
-import { ModifierInstance, parseDoc } from "./document";
+import { MAX_DOC_POINTS, ModifierInstance, parseDoc } from "./document";
 import { evaluateStack, exportSvg, objectFilter } from "./evaluate";
 import { bounds, pathData } from "./geometry";
 import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
 import { getModifier, MODIFIERS } from "../modifiers";
 import { FONTS, registerFont } from "./fonts";
 import { TextShape, newText, numberLabel, textGeometry } from "./text";
+import {
+  SplineShape,
+  insertPoint,
+  nearestSpan,
+  removePoint,
+  splineSubpath,
+} from "./spline";
 import { bboxCenter, bboxWidth, pointCount } from "./geometry";
 import { budgetSpacing, MAX_POINTS } from "../modifiers/types";
 import { MAX_FILTER_PAD } from "../effects/filter";
@@ -463,5 +470,191 @@ describe("effects", () => {
     // local −y is page +x after a 90° turn
     expect(offset.attrs.dx).toBeCloseTo(0);
     expect(offset.attrs.dy).toBeCloseTo(-6);
+  });
+});
+
+describe("curves and editable paths", () => {
+  const curve = (
+    points: [number, number, boolean?][],
+    closed = false,
+    smoothness = 1,
+  ): SplineShape => ({
+    kind: "spline",
+    points: points.map(([x, y, corner]) => ({ x, y, corner: !!corner })),
+    closed,
+    smoothness,
+  });
+
+  it("passes through every point", () => {
+    const shape = curve([
+      [0, 0],
+      [50, 40],
+      [100, 0],
+      [150, 40],
+    ]);
+    const sub = splineSubpath(shape);
+    expect(sub.start).toEqual({ x: 0, y: 0 });
+    expect(sub.segments.map((s) => s.to)).toEqual([
+      { x: 50, y: 40 },
+      { x: 100, y: 0 },
+      { x: 150, y: 40 },
+    ]);
+    expect(sub.segments.every((s) => s.type === "C")).toBe(true);
+  });
+
+  it("draws straight lines between corners and at smoothness 0", () => {
+    const pen = curve(
+      [
+        [0, 0, true],
+        [50, 40, true],
+        [100, 0, true],
+      ],
+      true,
+    );
+    const sub = splineSubpath(pen);
+    expect(sub.segments.every((s) => s.type === "L")).toBe(true);
+    expect(sub.segments).toHaveLength(3); // closed: back to the start
+    const flat = splineSubpath(
+      curve(
+        [
+          [0, 0],
+          [50, 40],
+          [100, 0],
+        ],
+        false,
+        0,
+      ),
+    );
+    expect(flat.segments.every((s) => s.type === "L")).toBe(true);
+  });
+
+  it("makes a sharp corner where a point is a corner", () => {
+    const sub = splineSubpath(
+      curve([
+        [0, 0],
+        [50, 40, true],
+        [100, 0],
+      ]),
+    );
+    const [a, b] = sub.segments;
+    // handles collapse onto the corner point on both sides
+    expect(a.type === "C" && a.c2).toEqual({ x: 50, y: 40 });
+    expect(b.type === "C" && b.c1).toEqual({ x: 50, y: 40 });
+  });
+
+  it("doesn't loop when two points are close together", () => {
+    // the shape that looped in the browser with a uniform Catmull-Rom curve
+    const sub = splineSubpath(
+      curve([
+        [-75, -180],
+        [63, 92],
+        [75, 100],
+        [225, -100],
+      ]),
+    );
+    const span = sub.segments[1];
+    if (span.type !== "C") throw new Error("expected a curve");
+    const from = { x: 63, y: 92 };
+    const length = Math.hypot(75 - 63, 100 - 92);
+    // handles shorter than the span itself can't make the curve loop back
+    expect(Math.hypot(span.c1.x - from.x, span.c1.y - from.y)).toBeLessThan(
+      length,
+    );
+    expect(Math.hypot(span.c2.x - 75, span.c2.y - 100)).toBeLessThan(length);
+  });
+
+  it("adds and removes points", () => {
+    const shape = curve([
+      [0, 0, true],
+      [100, 0, true],
+    ]);
+    const span = nearestSpan(shape, { x: 40, y: 3 }, 5)!;
+    expect(span.index).toBe(0);
+    expect(span.point.x).toBeCloseTo(40, 0);
+    expect(nearestSpan(shape, { x: 40, y: 30 }, 5)).toBeNull();
+    const added = insertPoint(shape, 0, span.point);
+    expect(added.points).toHaveLength(3);
+    // a point added between two corners stays a corner, so the line stays straight
+    expect(added.points[1].corner).toBe(true);
+    expect(removePoint(added, 1).points).toHaveLength(2);
+    expect(removePoint(shape, 0)).toBe(shape); // never fewer than 2
+    const triangle = curve(
+      [
+        [0, 0],
+        [50, 50],
+        [100, 0],
+      ],
+      true,
+    );
+    expect(removePoint(triangle, 0).closed).toBe(false);
+  });
+
+  it("resizes by moving the points", () => {
+    const shape = curve([
+      [0, 0],
+      [100, 50, true],
+    ]);
+    const box = shapeBounds(shape);
+    const out = resizeShape(shape, box, {
+      ...box,
+      maxX: box.minX + bboxWidth(box) * 2,
+    }) as SplineShape;
+    expect(out.points[1]).toEqual({ x: 200, y: 50, corner: true });
+  });
+
+  it("works with modifiers and survives a save and load", () => {
+    const shape = curve(
+      [
+        [0, 0],
+        [40, -60],
+        [80, 0],
+      ],
+      true,
+    );
+    expect(
+      evaluateStack(shape, [
+        mod("radial", { count: 6, centerX: 40, centerY: 60 }),
+      ]),
+    ).toHaveLength(6);
+    const doc = parseDoc({ objects: [{ shape }] })!;
+    expect(doc.objects[0].shape).toEqual(shape);
+  });
+
+  it("limits the total points a file can load", () => {
+    const big = {
+      shape: {
+        kind: "spline",
+        points: Array.from({ length: 2000 }, (_, i) => ({ x: i, y: 0 })),
+      },
+    };
+    const doc = parseDoc({ objects: Array.from({ length: 5000 }, () => big) })!;
+    const total = doc.objects.reduce(
+      (n, o) => n + (o.shape as SplineShape).points.length,
+      0,
+    );
+    expect(total).toBeLessThanOrEqual(MAX_DOC_POINTS);
+    expect(doc.objects.length).toBeGreaterThan(0);
+  });
+
+  it("repairs bad curves from a file", () => {
+    const load = (shape: unknown) =>
+      parseDoc({ objects: [{ shape }] })!.objects;
+    expect(load({ kind: "spline", points: [{ x: 1, y: 1 }] })).toHaveLength(0);
+    expect(
+      load({ kind: "spline", points: [{ x: 1 }, { x: 2, y: 2 }] }),
+    ).toHaveLength(0);
+    const [o] = load({
+      kind: "spline",
+      points: [
+        { x: 0, y: 0, corner: "yes" },
+        { x: 10, y: 0 },
+      ],
+      closed: true,
+      smoothness: 99,
+    });
+    const s = o.shape as SplineShape;
+    expect(s.closed).toBe(false); // two points can't enclose anything
+    expect(s.smoothness).toBe(2);
+    expect(s.points[0].corner).toBe(false);
   });
 });

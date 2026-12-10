@@ -20,6 +20,12 @@ import {
 import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
 import { createId } from "../core/random";
 import { Shape, resizeShape, shapeBounds } from "../core/shapes";
+import {
+  MAX_SPLINE_POINTS,
+  insertPoint,
+  nearestSpan,
+  splineSubpath,
+} from "../core/spline";
 import { newText } from "../core/text";
 import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
 import { getModifier } from "../modifiers";
@@ -45,6 +51,8 @@ type Drag =
       shape: Shape;
       box: BBox;
       toLocal: Mat;
+      /** Edge position minus pointer at the start, so the edge doesn't jump to the pointer. */
+      grab: Vec;
     }
   | {
       kind: "rotate";
@@ -55,6 +63,7 @@ type Drag =
       rotation: number;
     }
   | { kind: "gizmo"; id: string; modifierId: string; key: string; toLocal: Mat }
+  | { kind: "point"; id: string; index: number; key: string; toLocal: Mat }
   | {
       kind: "create";
       id: string;
@@ -65,6 +74,9 @@ type Drag =
     };
 
 const snap = (p: Vec): Vec => ({ x: Math.round(p.x), y: Math.round(p.y) });
+
+/** Tools that collect clicked points until Enter, a double-click or closing. */
+const isPointTool = (tool: Tool) => tool === "pen" || tool === "curve";
 
 let dragCounter = 0;
 const nextKey = () => `drag:${dragCounter++}`;
@@ -307,32 +319,34 @@ export function Canvas() {
 
   const finishPen = (points: Vec[], closed: boolean) => {
     setPen([]);
+    const smooth = useStore.getState().tool === "curve";
     // drop the duplicate points a double-click leaves behind
     const clean = points.filter(
       (p, i) => i === 0 || distance(p, points[i - 1]) > 0.5,
     );
     if (clean.length < 2) return;
+    closed = closed && clean.length >= 3;
     const box = bounds([[polyline(clean, closed)]]);
     const cx = (box.minX + box.maxX) / 2;
     const cy = (box.minY + box.maxY) / 2;
     const store = useStore.getState();
     store.addObject({
       id: createId(),
-      name: nextName("Path"),
+      name: nextName(smooth ? "Curve" : "Path"),
       visible: true,
       x: cx,
       y: cy,
       rotation: 0,
+      // Pen draws corners, Curve smooth points; both stay editable
       shape: {
-        kind: "path",
-        pieces: [
-          [
-            polyline(
-              clean.map((p) => ({ x: p.x - cx, y: p.y - cy })),
-              closed,
-            ),
-          ],
-        ],
+        kind: "spline",
+        points: clean.map((p) => ({
+          x: p.x - cx,
+          y: p.y - cy,
+          corner: smooth === false,
+        })),
+        closed,
+        smoothness: 1,
       },
       style: closed
         ? { ...DEFAULT_STYLE }
@@ -342,12 +356,49 @@ export function Canvas() {
     });
     store.setTool("select");
   };
+  /**
+   * Double-click: finishes a pen/curve drawing; on a selected path, adds a
+   * point on the outline or switches a point between corner and smooth.
+   */
+  const onDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    const store = useStore.getState();
+    if (isPointTool(store.tool)) {
+      if (pen.length) finishPen(pen, false);
+      return;
+    }
+    const object = store.doc.objects.find((o) => o.id === store.selectedId);
+    if (store.tool !== "select" || object?.shape.kind !== "spline") return;
+    const target = e.target as Element;
+    const handle = target.closest<SVGElement>("[data-point]");
+    if (handle) {
+      const index = Number(handle.dataset.point);
+      store.updateObject(object.id, (o) => {
+        if (o.shape.kind !== "spline") return;
+        const p = o.shape.points[index];
+        if (p) p.corner = !p.corner;
+      });
+      store.selectPoint(index);
+      return;
+    }
+    if (
+      target.closest("[data-object-id]")?.getAttribute("data-object-id") !==
+      object.id
+    )
+      return;
+    const local = applyMat(invert(objectMatrix(object)), toCanvas(e));
+    const span = nearestSpan(object.shape, local, 12 / store.view.zoom);
+    if (!span) return;
+    store.updateObject(object.id, (o) => {
+      if (o.shape.kind === "spline")
+        o.shape = insertPoint(o.shape, span.index, snap(span.point));
+    });
+    store.selectPoint(span.index + 1);
+  };
+
   const penRef = useRef({ pen, finishPen });
   penRef.current = { pen, finishPen };
 
-  useEffect(() => {
-    if (tool !== "pen") setPen([]);
-  }, [tool]);
+  useEffect(() => setPen([]), [tool]);
 
   useEffect(() => {
     const isTyping = (e: KeyboardEvent) =>
@@ -402,7 +453,7 @@ export function Canvas() {
     if (e.button !== 0) return;
     svgRef.current!.setPointerCapture(e.pointerId);
 
-    if (store.tool === "pen") {
+    if (isPointTool(store.tool)) {
       const first = pen[0];
       if (
         pen.length >= 2 &&
@@ -410,7 +461,7 @@ export function Canvas() {
         distance(first, point) < 10 / store.view.zoom
       ) {
         finishPen(pen, true);
-      } else {
+      } else if (pen.length < MAX_SPLINE_POINTS) {
         setPen([...pen, point]);
       }
       return;
@@ -469,6 +520,19 @@ export function Canvas() {
     const handle = target.closest<SVGElement>("[data-handle]");
     const gizmo = target.closest<SVGElement>("[data-gizmo]");
 
+    const pointHandle = target.closest<SVGElement>("[data-point]");
+    if (current && pointHandle && current.shape.kind === "spline") {
+      const index = Number(pointHandle.dataset.point);
+      store.selectPoint(index);
+      drag.current = {
+        kind: "point",
+        id: current.id,
+        index,
+        key: nextKey(),
+        toLocal: invert(objectMatrix(current)),
+      };
+      return;
+    }
     if (current && gizmo) {
       drag.current = {
         kind: "gizmo",
@@ -501,6 +565,8 @@ export function Canvas() {
           const size = axis === 0 ? box.maxX - box.minX : box.maxY - box.minY;
           return size > 1e-6 ? h : 0;
         });
+      const toLocal = invert(objectMatrix(current));
+      const start = applyMat(toLocal, point);
       drag.current = {
         kind: "resize",
         id: current.id,
@@ -509,7 +575,11 @@ export function Canvas() {
         hy,
         shape: current.shape,
         box,
-        toLocal: invert(objectMatrix(current)),
+        toLocal,
+        grab: {
+          x: (hx < 0 ? box.minX : box.maxX) - start.x,
+          y: (hy < 0 ? box.minY : box.maxY) - start.y,
+        },
       };
       return;
     }
@@ -519,6 +589,7 @@ export function Canvas() {
     const object = store.doc.objects.find((o) => o.id === hit);
     if (object) {
       store.select(object.id);
+      store.selectPoint(null);
       drag.current = {
         kind: "move",
         id: object.id,
@@ -535,7 +606,7 @@ export function Canvas() {
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const store = useStore.getState();
     const point = toCanvas(e);
-    if (store.tool === "pen") setCursor(point);
+    if (isPointTool(store.tool)) setCursor(point);
     const d = drag.current;
     if (!d) return;
 
@@ -565,7 +636,8 @@ export function Canvas() {
         break;
       }
       case "resize": {
-        const local = snap(applyMat(d.toLocal, point));
+        const raw = applyMat(d.toLocal, point);
+        const local = snap({ x: raw.x + d.grab.x, y: raw.y + d.grab.y });
         const box = { ...d.box };
         if (d.hx < 0) box.minX = Math.min(local.x, box.maxX - 1);
         if (d.hx > 0) box.maxX = Math.max(local.x, box.minX + 1);
@@ -596,6 +668,19 @@ export function Canvas() {
         if (e.shiftKey) degrees = Math.round(degrees / 15) * 15;
         degrees = Math.round(((degrees % 360) + 360) % 360);
         store.updateObject(d.id, (o) => rotateAboutCenter(o, degrees), d.key);
+        break;
+      }
+      case "point": {
+        const local = snap(applyMat(d.toLocal, point));
+        store.updateObject(
+          d.id,
+          (o) => {
+            if (o.shape.kind !== "spline") return;
+            const p = o.shape.points[d.index];
+            if (p) Object.assign(p, local);
+          },
+          d.key,
+        );
         break;
       }
       case "gizmo": {
@@ -672,9 +757,7 @@ export function Canvas() {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onDoubleClick={() => {
-        if (tool === "pen" && pen.length) finishPen(pen, false);
-      }}
+      onDoubleClick={onDoubleClick}
     >
       <rect
         x={0}
@@ -718,7 +801,16 @@ export function Canvas() {
       {penPreview.length > 0 && (
         <g pointerEvents="none">
           <path
-            d={pathData([polyline(penPreview, false)])}
+            d={pathData([
+              tool === "curve"
+                ? splineSubpath({
+                    kind: "spline",
+                    points: penPreview.map((p) => ({ ...p, corner: false })),
+                    closed: false,
+                    smoothness: 1,
+                  })
+                : polyline(penPreview, false),
+            ])}
             fill="none"
             stroke="#f97316"
             strokeWidth={1.5 * px}
