@@ -3,6 +3,7 @@ import { getModifier } from "../modifiers";
 import { getEffect } from "../effects";
 import { isHexColor } from "../effects/types";
 import {
+  Geometry,
   Piece,
   PieceDepth,
   Segment,
@@ -17,15 +18,17 @@ import {
   MIN_SCALE,
   MIN_SPREAD,
   MIN_VIEW_DISTANCE,
+  PLANES,
   Perspective,
   Placement,
   Plane,
   defaultPerspective,
   isOnPlane,
+  planeIn,
   poseOf,
 } from "./perspective";
 import {
-  Projective,
+  AS_IS,
   composeProjective,
   invertProjective,
   mapProjective,
@@ -33,6 +36,7 @@ import {
 import { createId } from "./random";
 import { MAX_TEXT_LENGTH } from "./text";
 import { MAX_SPLINE_POINTS, MIN_SPLINE_POINTS, SplinePoint } from "./spline";
+import { remember } from "./remember";
 import { Shape } from "./shapes";
 import { Vec } from "./vec";
 
@@ -356,42 +360,64 @@ export function putOnWalls(doc: Doc) {
   for (const o of withoutWall(doc)) moveToPlane(o, "right", doc.perspective);
 }
 
-const AS_IS: Projective = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-
 /** Whether a shape is drawn point by point, so that it can look like anything. */
 export const isDrawn = ({ kind }: Shape) =>
   kind === "spline" || kind === "path";
 
+/** Remembered, because it is asked for all the time while a drawing is dragged. */
+const cornersOf = remember((pieces: Geometry): Vec[] => {
+  const { minX, minY, maxX, maxY } = bounds(pieces);
+  return [minX, maxX].flatMap((x) => [minY, maxY].map((y) => ({ x, y })));
+});
+
+/** Whether a drawing could be on a plane and still look the way it does. */
+export function fitsOn(
+  perspective: Perspective,
+  o: Pick<SceneObject, "shape" | keyof Placement>,
+  plane: Plane,
+): boolean {
+  const { shape } = o;
+  const { toCanvas } = poseOf(perspective, o);
+  const spots =
+    shape.kind === "spline"
+      ? shape.points
+      : shape.kind === "path"
+        ? cornersOf(shape.pieces)
+        : [];
+  return (
+    spots.length > 0 &&
+    spots.every((p) => isOnPlane(perspective, { ...o, plane }, toCanvas(p)))
+  );
+}
+
 /**
- * Move an object between the page and a wall. A rectangle or a text turns with
- * it, but a drawing keeps its looks: on the page it was drawn in perspective by
- * hand. A smooth curve only roughly, as just its points are moved. Changes `o`.
+ * Move an object between the page and a wall or floor. A rectangle or a text
+ * turns with it, but a drawing keeps its looks: on the page it was drawn in
+ * perspective by hand. A smooth curve only roughly, as just its points are
+ * moved. Changes `o`.
  */
 export function moveToPlane(
   o: Pick<SceneObject, "shape" | keyof Placement>,
   plane: Plane,
   perspective: Perspective,
 ) {
-  if (plane === o.plane) return;
+  const before = planeIn(perspective, o.plane);
+  // with one point "page" includes the wall side it had with two, and will have
+  // again
+  if (plane === before) return;
   const { shape } = o;
   const from = poseOf(perspective, o);
-  const isTurn = o.plane !== "page" && plane !== "page";
+  const isTurn = before !== "page" && plane !== "page";
+  const keepsLooks = !isTurn && fitsOn(perspective, o, plane);
   o.plane = plane;
-  if (isTurn || !isDrawn(shape)) return;
+  if (!keepsLooks) return;
   const to = poseOf(perspective, o);
-  const fits = (p: Vec) => isOnPlane(perspective, o, from.toCanvas(p));
   if (shape.kind === "spline") {
-    if (!shape.points.every(fits)) return;
     for (const p of shape.points)
       Object.assign(p, to.toLocal(from.toCanvas(p)));
   } else if (shape.kind === "path") {
-    const { minX, minY, maxX, maxY } = bounds(shape.pieces);
-    const corners = [minX, maxX].flatMap((x) =>
-      [minY, maxY].map((y) => ({ x, y })),
-    );
-    if (!corners.every(fits)) return;
-    const seen = from.scene.view ?? AS_IS;
-    const back = invertProjective(to.scene.view ?? AS_IS);
+    const seen = from.scene.view?.flat ?? AS_IS;
+    const back = invertProjective(to.scene.view?.flat ?? AS_IS);
     shape.pieces = mapProjective(
       shape.pieces,
       composeProjective(back, seen),
@@ -432,7 +458,7 @@ export function parseDoc(value: unknown): Doc | null {
       x: finite(raw.x, 0),
       y: finite(raw.y, 0),
       rotation: finite(raw.rotation, 0),
-      plane: raw.plane === "left" || raw.plane === "right" ? raw.plane : "page",
+      plane: PLANES.find((plane) => plane === raw.plane) ?? "page",
       scale: finite(raw.scale, 1, MIN_SCALE, MAX_SCALE),
       shape,
       style: {

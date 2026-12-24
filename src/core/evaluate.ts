@@ -1,13 +1,20 @@
 import { ModifierDef, getModifier } from "../modifiers";
 import { shadeColor } from "./color";
-import { Doc, ModifierInstance, SceneObject, Style } from "./document";
+import {
+  Doc,
+  ModifierInstance,
+  SceneObject,
+  Style,
+  goesDeep,
+} from "./document";
 import { buildFilter, filterMarkup, FilterSpec } from "../effects/filter";
 import { Geometry, Piece, bboxCenter, bounds, pathData } from "./geometry";
-import { Perspective, sceneFor, slide } from "./perspective";
+import { Perspective, planeIn, poseOf, sceneFor, slide } from "./perspective";
 import { projectGeometry } from "./project";
+import { MIN_WEIGHT, invertProjective, lift } from "./projective";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
-import { applyMat, rotation, scale, sub, toRadians } from "./vec";
+import { Vec, applyMat, rotation, scale, sub, toRadians } from "./vec";
 
 interface ActiveModifier {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -107,6 +114,56 @@ export function rotateAboutCenter(
   const by = sub(turned(o.rotation), turned(degrees));
   Object.assign(o, slide(perspective, o, by));
   o.rotation = degrees;
+}
+
+/**
+ * The spot on its plane that follows the pointer when an object is grabbed at
+ * `p` and dragged. For something that stands out from the plane that is the foot
+ * of the part that is grabbed: what is seen behind it at `p` can be far off, or
+ * past the horizon.
+ */
+export function heldAt(o: SceneObject, p: Vec, perspective: Perspective): Vec {
+  const pose = poseOf(perspective, o);
+  const { view, vanishing, distance } = pose.scene;
+  if (planeIn(perspective, o.plane) === "page" || !view || !goesDeep(o))
+    return p;
+  // The view line through `p` starts at the viewer, who is in front of
+  // `vanishing`, and runs through the place on the plane that is seen there.
+  const drawn = applyMat(rotation(-toRadians(o.rotation)), sub(p, o));
+  const { x, y, w } = lift(invertProjective(view.flat), drawn);
+  const eye = [vanishing.x, vanishing.y, -distance];
+  const dir = [x - vanishing.x * w, y - vanishing.y * w, distance * w];
+  const boxes = evaluateStack(o.shape, o.modifiers).map((piece) => {
+    const { minX, minY, maxX, maxY } = bounds([piece]);
+    const { near, far } = piece[0]?.depth ?? { near: 0, far: 0 };
+    return [
+      [minX, maxX],
+      [minY, maxY],
+      [near, far],
+    ];
+  });
+  /** How far along the view line the first box is, with room for an outline. */
+  const firstHit = (outline: number) =>
+    boxes.reduce((first, box) => {
+      let [from, to] = [0, Infinity];
+      box.forEach(([low, high], i) => {
+        const room = i < 2 ? outline : 0;
+        const ends = [low - room, high + room].map(
+          (v) => (v - eye[i]) / dir[i],
+        );
+        from = Math.max(from, Math.min(...ends));
+        to = Math.min(to, Math.max(...ends));
+      });
+      return from <= to ? Math.min(first, from) : first;
+    }, Infinity);
+  let first = firstHit(0);
+  if (first === Infinity && o.style.stroke)
+    first = firstHit(o.style.strokeWidth);
+  const foot = { x: eye[0] + dir[0] * first, y: eye[1] + dir[1] * first };
+  // it can also be beside the viewer
+  return first < Infinity && lift(view.flat, foot).w > MIN_WEIGHT
+    ? pose.toCanvas(foot)
+    : { x: o.x, y: o.y };
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;

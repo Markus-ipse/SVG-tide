@@ -14,7 +14,7 @@ Live: https://markus-ipse.github.io/SVG-tide/
 | Array | Repeat along a relative and/or fixed offset, also into the page in perspective, with per-copy rotation and scale |
 | Radial Array | Repeat around a center point; drag the center on the canvas |
 | Transform | Move, rotate and scale everything above it in the stack |
-| Extrude | Give the shape depth towards the document's vanishing point, with shaded sides; "Open front" shows the inside, like a room |
+| Extrude | Give the shape depth towards the document's vanishing point, or height on a floor, with shaded sides; "Open front" shows the inside, like a room |
 | Round Corners | Soften corners between straight edges |
 | Wave | Bend the outline along a sine wave |
 | Roughen | Seeded random displacement for a hand-drawn look |
@@ -30,13 +30,23 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 - **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely.
 - **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
 
+### Floors and ceilings
+
+Choose **Floor/ceiling** next to **Draw on** in the top bar, with one or two vanishing points. New rectangles, ellipses, polygons and texts then lie down: on a floor when you start below the horizon, on a ceiling when you start above it.
+
+- **Height**: the blue handle of a shape on the floor goes straight up, and on a ceiling straight down. The result can be taller than the horizon, like a pillar. "Open front" leaves out the side that faces you: the top of a box you look down into, or the bottom of one that is above eye level.
+- **Moving** a shape slides it over the floor. It gets smaller towards the horizon and never crosses it. You can grab a tall shape anywhere.
+- **Stacks and stairs**: Offset depth in an Array goes up from the floor. Combine it with Offset Y for stairs.
+- **Floor plans**: draw an outline with Pen, Curve or Line below the horizon and pull the handle that points straight up. Open lines become walls that stand on the drawing. A closed outline becomes a solid block; turn on "Open front" to look down into the room. The drawing itself keeps its looks, except that smooth curves change slightly, most of all close to the horizon.
+- **Drawn on** in the panel moves a shape to a floor or ceiling, or away from it, later. What it is on depends on where it is: drag the horizon past a floor and it becomes a ceiling.
+
 ### Two vanishing points
 
 Choose **2 points** in the top bar to look at a corner instead of a front. Both points sit on one horizon. Drag them closer together for a stronger perspective, further apart for a calmer one. Keep your drawing between them.
 
-- **Draw on** decides where new rectangles, ellipses, polygons and texts go: on a wall that runs to the left or the right point, or flat on the page. **Side** in the panel changes it later.
-- **Depth** goes to the other point. A shape that is flat on the page has one blue handle towards each point; the one you pull decides which side the shape becomes.
-- **Moving** a shape slides it along its wall, so it gets smaller further away. **Scale** in the panel shows how much.
+- **Draw on** decides where new rectangles, ellipses, polygons and texts go: on a wall that runs to the left or the right point, on the floor or ceiling, or flat on the page. **Drawn on** in the panel changes it later.
+- **Depth** goes to the other point. A shape that is flat on the page has one blue handle towards each point; the one you pull decides which side the shape becomes. On a floor or ceiling depth is height.
+- **Moving** a shape slides it along its wall or floor, so it gets smaller further away. **Scale** in the panel shows how much.
 - **Lines and paths** are drawn on the page and snap to vertical and both points. A path keeps its looks when you give it depth; a smooth curve changes slightly.
 
 The guides are never exported. Hiding them keeps the perspective of your shapes.

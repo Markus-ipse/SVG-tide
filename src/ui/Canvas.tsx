@@ -11,6 +11,7 @@ import { FilterPrimitive, FilterSpec } from "../effects";
 import { DEFAULT_STYLE, SceneObject, TEXT_STYLE } from "../core/document";
 import {
   evaluateStack,
+  heldAt,
   objectFilter,
   objectTransformAttr,
   piecePaint,
@@ -26,13 +27,16 @@ import {
   Pose,
   SnapOptions,
   VanishingPoint,
-  depthForScale,
+  DepthLine,
+  clearOfHorizon,
+  depthAt,
+  furthestOffset,
+  offsetTo,
+  planeIn,
   drag as dragObject,
   planePoint,
   poseOf,
-  scaleAlong,
   sceneFor,
-  slide,
   snapToPerspective,
   vanishingPoints,
 } from "../core/perspective";
@@ -48,6 +52,7 @@ import {
 import { newText } from "../core/text";
 import {
   Vec,
+  add,
   applyMat,
   distance,
   rotation as rotate,
@@ -63,8 +68,9 @@ import { SelectionOverlay } from "./SelectionOverlay";
 import {
   DepthHandleInfo,
   depthHandles,
-  placeDepthHandle,
+  placeDepthHandles,
 } from "./depthHandles";
+import { draggedShape, shapeOnPlane, snap } from "./drawnShape";
 import { focusTextField } from "./focus";
 
 type Drag =
@@ -81,6 +87,8 @@ type Drag =
       key: string;
       from: Placement;
       start: Vec;
+      /** The spot that follows the pointer (`heldAt`). */
+      held: Vec;
     }
   | {
       kind: "resize";
@@ -117,10 +125,8 @@ type Drag =
       id: string;
       key: string;
       handle: DepthHandleInfo;
-      from: Vec;
-      to: Vec;
-      rate: number;
-      /** Depth scale at the start, and where on that scale the pointer grabbed. */
+      line: DepthLine;
+      /** How far along the line it was, and where on it the pointer grabbed. */
       start: number;
       grab: number;
     }
@@ -134,10 +140,8 @@ type Drag =
       screen: Vec;
     };
 
-/** The far end of a depth handle: the deepest an object can be pulled. */
-const MIN_DEPTH_SCALE = 0.02;
-
-const snap = (p: Vec): Vec => ({ x: Math.round(p.x), y: Math.round(p.y) });
+/** How many screen pixels away still counts as on a guide or the horizon. */
+const NEAR = 8;
 
 /** Tools that collect clicked points until Enter, a double-click or closing. */
 const isPointTool = (tool: Tool) => tool === "pen" || tool === "curve";
@@ -152,90 +156,10 @@ const nextName = (base: string) => {
   return `${base} ${used + 1}`;
 };
 
-/** Shape + position for a shape dragged out from `a` to `b`. */
-function draggedShape(tool: Tool, a: Vec, b: Vec, constrain: boolean) {
-  if (tool === "line") {
-    let end = b;
-    if (constrain) {
-      const angle =
-        Math.round(Math.atan2(b.y - a.y, b.x - a.x) / (Math.PI / 4)) *
-        (Math.PI / 4);
-      const length = distance(a, b);
-      end = {
-        x: a.x + Math.cos(angle) * length,
-        y: a.y + Math.sin(angle) * length,
-      };
-    }
-    const cx = (a.x + end.x) / 2;
-    const cy = (a.y + end.y) / 2;
-    const shape: Shape = {
-      kind: "path",
-      pieces: [
-        [
-          polyline(
-            [
-              { x: a.x - cx, y: a.y - cy },
-              { x: end.x - cx, y: end.y - cy },
-            ],
-            false,
-          ),
-        ],
-      ],
-    };
-    return { x: cx, y: cy, shape };
-  }
-  let w = Math.abs(b.x - a.x);
-  let h = Math.abs(b.y - a.y);
-  if (constrain) w = h = Math.max(w, h);
-  const x = a.x + (Math.sign(b.x - a.x) || 1) * (w / 2);
-  const y = a.y + (Math.sign(b.y - a.y) || 1) * (h / 2);
-  let shape: Shape;
-  if (tool === "rect")
-    shape = {
-      kind: "rect",
-      x: -w / 2,
-      y: -h / 2,
-      width: w,
-      height: h,
-      radius: 0,
-    };
-  else if (tool === "ellipse")
-    shape = { kind: "ellipse", cx: 0, cy: 0, rx: w / 2, ry: h / 2 };
-  else
-    shape = {
-      kind: "polygon",
-      cx: 0,
-      cy: 0,
-      rx: w / 2,
-      ry: h / 2,
-      sides: 6,
-      inset: 0,
-    };
-  return { x, y, shape };
-}
-
-/** The same on a plane of the perspective: `b` is where the pointer is on the canvas. */
-function shapeOnPlane(
-  perspective: Perspective,
-  tool: Tool,
-  plane: Plane,
-  a: Vec,
-  b: Vec,
-  constrain: boolean,
-) {
-  const start = { ...a, plane, scale: 1 };
-  const corner = snap(planePoint(perspective, start, b));
-  const { x, y, shape } = draggedShape(tool, { x: 0, y: 0 }, corner, constrain);
-  return { ...slide(perspective, start, { x, y }), shape };
-}
-
 /** What a new shape is drawn on. Lines and paths are drawn on the page, along the guides. */
 const planeFor = (tool: Tool, perspective: Perspective, chosen: Plane) =>
-  perspective.enabled &&
-  perspective.points === 2 &&
-  tool !== "line" &&
-  !isPointTool(tool)
-    ? chosen
+  perspective.enabled && tool !== "line" && !isPointTool(tool)
+    ? planeIn(perspective, chosen)
     : "page";
 
 const TOOL_NAMES: Partial<Record<Tool, string>> = {
@@ -296,7 +220,7 @@ const ObjectView = memo(function ObjectView({
   // shapes flat on the page look the same wherever they or the vanishing
   // points are
   const deep = useMemo(() => hasDepth(flat), [flat]);
-  const isTurned = perspective.points === 2 && plane !== "page";
+  const isTurned = planeIn(perspective, plane) !== "page";
   const scene = useMemo(
     () =>
       deep || isTurned || scale !== 1
@@ -401,7 +325,7 @@ export function Canvas() {
         ? snapToPerspective(doc.perspective, point, {
             from,
             align,
-            tolerance: 8 / view.zoom,
+            tolerance: NEAR / view.zoom,
             force: e.shiftKey,
           })
         : null;
@@ -625,14 +549,15 @@ export function Canvas() {
     }
 
     if (store.tool === "text") {
+      const { perspective } = store.doc;
+      const plane = planeFor("text", perspective, store.drawPlane);
       store.addObject({
         id: createId(),
         name: nextName("Text"),
         visible: true,
-        x: point.x,
-        y: point.y,
+        ...clearOfHorizon(perspective, plane, point),
         rotation: 0,
-        plane: planeFor("text", store.doc.perspective, store.drawPlane),
+        plane,
         scale: 1,
         shape: newText(),
         style: { ...TEXT_STYLE },
@@ -657,7 +582,15 @@ export function Canvas() {
           visible: true,
           rotation: 0,
           plane,
-          ...shapeOnPlane(perspective, store.tool, plane, point, point, false),
+          ...shapeOnPlane(
+            perspective,
+            store.tool,
+            plane,
+            point,
+            point,
+            false,
+            NEAR / store.view.zoom,
+          ),
           style:
             store.tool === "line"
               ? { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 }
@@ -722,23 +655,20 @@ export function Canvas() {
       return;
     }
     if (current && handle?.dataset.depth) {
-      const info = depthHandles(current, perspective)[
-        Number(handle.dataset.depth)
-      ];
+      const infos = depthHandles(current, perspective);
+      const index = Number(handle.dataset.depth);
+      const info = infos[index];
       const px = 1 / store.view.zoom;
-      const at = info && placeDepthHandle(info, current, perspective, px);
-      if (!at) return;
-      const { from, back, to, rate } = at;
+      const at = placeDepthHandles(infos, current, perspective, px)[index];
+      if (!info || !at) return;
       drag.current = {
         kind: "depth",
         id: current.id,
         key: nextKey(),
         handle: info,
-        from,
-        to,
-        rate,
-        start: scaleAlong(from, to, back),
-        grab: scaleAlong(from, to, point),
+        line: at.line,
+        start: at.offset,
+        grab: offsetTo(at.line, point),
       };
       return;
     }
@@ -800,6 +730,7 @@ export function Canvas() {
         key: nextKey(),
         from: object,
         start: point,
+        held: heldAt(object, point, store.doc.perspective),
       };
     } else {
       store.select(null);
@@ -822,16 +753,16 @@ export function Canvas() {
         });
         break;
       case "move": {
-        // on a wall this slides it along the wall, so it gets smaller further off
+        // on a wall or floor it slides along it, so it gets smaller further off
         const { perspective } = store.doc;
         const next = dragObject(
           perspective,
           d.from,
-          d.start,
-          point,
+          d.held,
+          add(d.held, sub(point, d.start)),
           e.shiftKey,
         );
-        if (perspective.points === 1 || d.from.plane === "page")
+        if (planeIn(perspective, d.from.plane) === "page")
           Object.assign(next, snap(next));
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
@@ -881,17 +812,17 @@ export function Canvas() {
         break;
       }
       case "depth": {
-        const k = Math.min(
+        const offset = Math.max(
           // copies towards the viewer (typed in the panel) soon pass the viewer
           // and vanish, so the handle never moves them further that way
-          Math.max(1, d.start),
-          Math.max(
-            MIN_DEPTH_SCALE,
-            d.start + scaleAlong(d.from, d.to, point) - d.grab,
+          Math.min(0, d.start),
+          Math.min(
+            furthestOffset(d.line),
+            d.start + offsetTo(d.line, point) - d.grab,
           ),
         );
         const { modifierId, key, plane } = d.handle;
-        const depth = Math.round(depthForScale(k, 1 / d.rate));
+        const depth = Math.round(depthAt(d.line, offset));
         store.setDepth(d.id, modifierId, key, depth, d.key, plane);
         break;
       }
@@ -966,6 +897,7 @@ export function Canvas() {
               d.start,
               snap(point),
               e.shiftKey,
+              NEAR / store.view.zoom,
             );
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
@@ -994,7 +926,8 @@ export function Canvas() {
         { x: 50, y: h },
         false,
       );
-      const next = { ...d.start, scale: 1, shape };
+      const at = clearOfHorizon(store.doc.perspective, d.plane, d.start);
+      const next = { ...at, scale: 1, shape };
       store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
     }
     store.setTool("select");

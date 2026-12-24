@@ -11,7 +11,7 @@ import { useRef } from "react";
 import { emptyDoc, parseDoc } from "../core/document";
 import { exportSvg } from "../core/evaluate";
 import { useStore } from "../state/store";
-import { Plane } from "../core/perspective";
+import { Plane, planeIn, planesIn } from "../core/perspective";
 import { Choice, IconButton } from "./fields";
 import { PERSPECTIVE_ICON } from "./icons";
 
@@ -24,19 +24,23 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const PLANES: { value: Plane; label: string; title: string }[] = [
-  {
-    value: "left",
+const PLANES: Record<Plane, { label: string; title: string }> = {
+  left: {
     label: "Left side",
     title: "New shapes stand on a wall that runs to the left vanishing point",
   },
-  {
-    value: "right",
+  right: {
     label: "Right side",
     title: "New shapes stand on a wall that runs to the right vanishing point",
   },
-  { value: "page", label: "Flat", title: "New shapes lie flat on the page" },
-];
+  floor: {
+    label: "Floor/ceiling",
+    title:
+      "New shapes lie on the floor, or on the ceiling if you start above the horizon",
+  },
+  page: { label: "Flat", title: "New shapes lie flat on the page" },
+};
+const FRONT = { label: "Front", title: "New shapes face the viewer" };
 
 const Divider = () => <span className="mx-1 h-5 w-px bg-neutral-700" />;
 
@@ -65,7 +69,7 @@ export function TopBar() {
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3">
-      <h1 className="mr-3 text-sm font-semibold tracking-tight text-neutral-100">
+      <h1 className="mr-3 whitespace-nowrap text-sm font-semibold tracking-tight text-neutral-100">
         SVG <span className="text-orange-400">Tide</span>
       </h1>
 
@@ -117,15 +121,18 @@ export function TopBar() {
           onChange={(v) => store().setVanishingPoints(v)}
         />
       )}
-      {enabled && points === 2 && (
+      {enabled && (
         <>
           <span className="ml-2 whitespace-nowrap text-xs text-neutral-400">
             Draw on
           </span>
           <Choice<Plane>
             label="Draw on"
-            value={drawPlane}
-            options={PLANES}
+            value={planeIn({ points }, drawPlane)}
+            options={planesIn({ points }).map((value) => ({
+              value,
+              ...(points === 1 && value === "page" ? FRONT : PLANES[value]),
+            }))}
             onChange={(v) => store().setDrawPlane(v)}
           />
         </>
@@ -136,19 +143,23 @@ export function TopBar() {
       <button
         type="button"
         className={textButton}
+        title="Start a new document"
         onClick={() => {
           if (confirm("Start a new, empty document? (You can undo this.)"))
             store().loadDocument(emptyDoc());
         }}
       >
-        <DocumentPlusIcon /> New
+        <DocumentPlusIcon />
+        <span className="max-[1120px]:sr-only">New</span>
       </button>
       <button
         type="button"
         className={textButton}
+        title="Open a saved project"
         onClick={() => fileInput.current?.click()}
       >
-        <FolderOpenIcon /> Open
+        <FolderOpenIcon />
+        <span className="max-[1120px]:sr-only">Open</span>
       </button>
       <input
         ref={fileInput}
@@ -177,7 +188,8 @@ export function TopBar() {
           )
         }
       >
-        <ArrowDownTrayIcon /> Save project
+        <ArrowDownTrayIcon />
+        <span className="max-[1120px]:sr-only">Save project</span>
       </button>
       <button
         type="button"

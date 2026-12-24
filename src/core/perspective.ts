@@ -1,11 +1,14 @@
 import { BBox } from "./geometry";
 import {
+  AS_IS,
+  Lifted,
   MIN_WEIGHT,
   Projective,
-  applyProjective,
   composeProjective,
   fromMat,
-  weightAt,
+  invertProjective,
+  lift,
+  seenAt,
 } from "./projective";
 import {
   Vec,
@@ -89,11 +92,27 @@ export const vanishingPoints = ({
 // ---- where an object is ---------------------------------------------------
 
 /**
- * What an object is drawn on in two-point perspective: flat on the page, or on
- * a wall that runs to the left or right vanishing point. Its depth goes to the
- * other one. In one-point perspective everything faces the viewer.
+ * What an object is drawn on:
+ *
+ * - "page": flat on the page, facing the viewer. Its depth goes to the one
+ *   vanishing point; with two points it can't have any.
+ * - "left" and "right": a wall that runs to that vanishing point. Its depth
+ *   goes to the other one. Only with two points: with one they face the viewer.
+ * - "floor": a floor when it is below the horizon, with depth going up from it,
+ *   and a ceiling above the horizon, with depth hanging down.
  */
-export type Plane = "page" | "left" | "right";
+export const PLANES = ["page", "left", "right", "floor"] as const;
+export type Plane = (typeof PLANES)[number];
+
+/** The planes there are to draw on. */
+export const planesIn = ({ points }: Pick<Perspective, "points">): Plane[] =>
+  points === 1 ? ["page", "floor"] : ["left", "right", "floor", "page"];
+
+/** The plane that `plane` amounts to with this many vanishing points. */
+export const planeIn = (
+  perspective: Pick<Perspective, "points">,
+  plane: Plane,
+): Plane => (planesIn(perspective).includes(plane) ? plane : "page");
 
 /** The part of an object that says where it is. */
 export interface Placement {
@@ -113,183 +132,359 @@ export const MAX_SCALE = 100;
 /** The document's perspective as seen from inside one object. */
 export interface Scene {
   /**
-   * Where the object's depth goes, in its local coordinates: the point of its
-   * plane straight in front of the viewer.
+   * The place on the object's plane straight in front of the viewer, in the
+   * object's local coordinates. Facing the page, that is the vanishing point.
    */
   vanishing: Vec;
-  /** How far the viewer is from the object's plane, in local units. */
+  /**
+   * How far the viewer is from the object's plane, in local units. Below 0 when
+   * they are on the side that its depth goes to, like above a floor.
+   */
   distance: number;
   /** The object's rotation in radians, to turn local directions into upright ones. */
   rotation: number;
   scale: number;
+  /** How the object's plane is seen. Null when it is seen as it is. */
+  view: View | null;
   /**
-   * How the object's plane is seen, from local coordinates to the ones it is
-   * drawn in (which the SVG transform for its position and rotation turns into
-   * canvas ones). Null when it is seen as it is.
+   * How much its sides face the light, by the direction they face within the
+   * plane (upright): x × `x` + y × `y` + `base`, from -1 to 1.
    */
-  view: Projective | null;
-  /** The viewer sees the plane from the back, so depth comes towards them. */
-  fromBehind: boolean;
+  light: { x: number; y: number; base: number };
 }
+
+/**
+ * How a plane that isn't seen as it is looks: from local coordinates to the
+ * ones the object is drawn in, which the SVG transform for its position and
+ * rotation turns into canvas ones.
+ */
+export interface View {
+  flat: Projective;
+  /** What one unit of depth adds to a lifted point. */
+  depth: Lifted;
+}
+
+type Vec3 = readonly [number, number, number];
+
+const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** Cosine and sine of the angle between the walls and the page, 45°. */
 const SLANT = Math.SQRT1_2;
+/** Light from the upper left of the page: tops are bright, undersides dark. */
+const PAGE_LIGHT = { x: -1 / Math.sqrt(5), y: -2 / Math.sqrt(5), base: 0 };
+/**
+ * What stands on a floor shows its top instead of its front, so all its sides
+ * are darker, the ones to the right most. Under a ceiling it is the same.
+ */
+const FLOOR_LIGHT: Vec3 = [-0.4, 0, -0.8];
+const FLOOR_LIGHT_BASE = -0.5;
+/** A plane seen exactly edge-on has no width to draw on; keep this far off. */
 const EDGE_ON = 0.01;
 
-/** A wall through a spot on the page, or null for the page itself. */
-function wallAt(
+/**
+ * The directions of a plane, as seen by a viewer who looks along z with y down:
+ * its x and y axes, and its depth. For the page that would be x, y and z. As
+ * seen, x runs to the right and y down, so nothing is mirrored.
+ */
+function axesOf(
+  plane: Exclude<Plane, "page">,
+  isTwoPoint: boolean,
+  isBelow: boolean,
+) {
+  const s = SLANT;
+  const down = isBelow ? 1 : -1;
+  const axes: Record<typeof plane, [Vec3, Vec3, Vec3]> = {
+    right: [
+      [s, 0, s],
+      [0, 1, 0],
+      [-s, 0, s],
+    ],
+    left: [
+      [s, 0, -s],
+      [0, 1, 0],
+      [s, 0, s],
+    ],
+    // further down the page is nearer on a floor, and further off on a ceiling
+    floor: isTwoPoint
+      ? [
+          [s, 0, s],
+          [s * down, 0, -s * down],
+          [0, -down, 0],
+        ]
+      : [
+          [1, 0, 0],
+          [0, 0, -down],
+          [0, -down, 0],
+        ],
+  };
+  return axes[plane];
+}
+
+/**
+ * Where the viewer is: straight in front of `x` on the horizon, this far from
+ * the page. With two points that is the middle, as far away as the points are to
+ * either side, so that the walls meet at 90°.
+ */
+const eyeOf = ({ points, x, distance, left, right }: Perspective) =>
+  points === 1
+    ? { x, distance }
+    : { x: (left + right) / 2, distance: (right - left) / 2 };
+
+/** A wall, floor or ceiling through a spot on the page; null for the page itself. */
+function planeAt(
   perspective: Perspective,
   { plane, x, y }: Pick<Placement, "plane" | "x" | "y">,
 ) {
-  if (perspective.points === 1 || plane === "page") return null;
-  const { left, right, y: horizon } = perspective;
-  // The viewer stands in front of the middle of the horizon, as far away as
-  // the vanishing points are to either side; that makes the walls meet at 90°.
-  const eye = (right - left) / 2;
-  const middle = (left + right) / 2;
-  /** 1 if the wall gets further away to the right. */
-  const side = plane === "right" ? 1 : -1;
-  // seen exactly edge-on a wall has no width to draw on, so stay clear of that
-  const toWall = SLANT * (eye - side * (x - middle));
-  const distance =
-    Math.abs(toWall) < EDGE_ON ? (toWall < 0 ? -EDGE_ON : EDGE_ON) : toWall;
-  const across = side * (eye - distance / SLANT);
+  const kind = planeIn(perspective, plane);
+  if (kind === "page") return null;
+  const horizon = perspective.y;
+  const { x: middle, distance: eye } = eyeOf(perspective);
+  const [u, v, n] = axesOf(kind, perspective.points === 2, y >= horizon);
+  const spot: [number, number, number] = [x - middle, y - horizon, eye];
+  let distance = dot3(spot, n);
+  if (Math.abs(distance) < EDGE_ON) {
+    const isFacing = distance > 0 || (distance === 0 && kind !== "floor");
+    const kept = isFacing ? EDGE_ON : -EDGE_ON;
+    const axis = kind === "floor" ? 1 : 0;
+    spot[axis] += (kept - distance) / n[axis];
+    distance = kept;
+  }
+  /** How a step in some direction moves a point, seen from the spot. */
+  const step = (d: Vec3): Lifted => ({
+    x: d[0] - (spot[0] * d[2]) / eye,
+    y: d[1] - (spot[1] * d[2]) / eye,
+    w: d[2] / eye,
+  });
+  const [a, b] = [step(u), step(v)];
+  const view: Projective = [a.x, b.x, 0, a.y, b.y, 0, a.w, b.w, 1];
   return {
+    kind,
     distance,
-    /** Straight in front of the viewer, from the spot and along the wall. */
-    foot: { x: -SLANT * (across + eye * side), y: horizon - y },
-    /** From a place on the wall (from the spot) to the page (from the spot). */
-    view: [
-      distance / eye,
-      0,
-      0,
-      ((horizon - y) * side * SLANT) / eye,
-      1,
-      0,
-      (side * SLANT) / eye,
-      0,
-      1,
-    ] as Projective,
-    /** How fast things get further away, along the wall and with depth. */
-    recede: SLANT / eye,
-    /** Where the wall ends in the distance, and where its depth goes. */
-    end: side > 0 ? right : left,
-    depthEnd: { x: side > 0 ? left : right, y: horizon },
+    /** Straight in front of the viewer, from the spot and within the plane. */
+    foot: { x: -dot3(spot, u), y: -dot3(spot, v) },
+    /** From a place on the plane (from the spot) to the page (from the spot). */
+    view,
+    /** The way back. */
+    back: invertProjective(view),
+    depth: step(n),
+    light:
+      kind === "floor"
+        ? {
+            x: dot3(u, FLOOR_LIGHT),
+            y: dot3(v, FLOOR_LIGHT),
+            base: FLOOR_LIGHT_BASE,
+          }
+        : PAGE_LIGHT,
   };
 }
 
 export function sceneFor(perspective: Perspective, o: Placement): Scene {
-  const wall = wallAt(perspective, o);
+  const plane = planeAt(perspective, o);
   const angle = toRadians(o.rotation);
   const upright = compose(scaling(o.scale, o.scale), rotation(angle));
-  const foot = wall
-    ? wall.foot
-    : { x: perspective.x - o.x, y: perspective.y - o.y };
-  const distance = wall ? wall.distance : perspective.distance;
+  const foot = plane?.foot ?? sub(perspective, o);
+  const depth = plane?.depth ?? {
+    x: foot.x / perspective.distance,
+    y: foot.y / perspective.distance,
+    w: 1 / perspective.distance,
+  };
+  const turned = applyMat(rotation(-angle), depth);
   return {
     vanishing: applyMat(invert(upright), foot),
-    distance: Math.abs(distance) / o.scale,
+    distance: (plane?.distance ?? perspective.distance) / o.scale,
     rotation: angle,
     scale: o.scale,
-    view: wall
-      ? composeProjective(
-          fromMat(rotation(-angle)),
-          wall.view,
-          fromMat(upright),
-        )
-      : o.scale === 1
-        ? null
-        : fromMat(scaling(o.scale, o.scale)),
-    fromBehind: distance < 0,
+    light: plane?.light ?? PAGE_LIGHT,
+    view:
+      plane || o.scale !== 1
+        ? {
+            flat: composeProjective(
+              fromMat(rotation(-angle)),
+              plane?.view ?? AS_IS,
+              fromMat(upright),
+            ),
+            depth: {
+              x: turned.x * o.scale,
+              y: turned.y * o.scale,
+              w: depth.w * o.scale,
+            },
+          }
+        : null,
   };
 }
+
+/** How far towards the end of a plane something can be placed. */
+const FURTHEST = 0.98;
 
 /**
  * The place on the object's plane that is seen at `p`, measured from the
  * object's origin at the size things have there. Spots past the end of a wall
- * give a place far down the wall.
+ * or floor give a place far off on it.
  */
 export function planePoint(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y">,
   p: Vec,
 ): Vec {
-  const wall = wallAt(perspective, o);
-  if (!wall) return sub(p, o);
-  const toEnd = wall.end - o.x || 1e-6;
-  const seen = {
-    x: Math.min(0.98, (p.x - o.x) / toEnd) * toEnd,
-    y: p.y - o.y,
-  };
-  const [width, , , drift, , , recede] = wall.view;
-  const x = seen.x / (width - seen.x * recede);
-  return { x, y: seen.y * (1 + x * recede) - x * drift };
+  const plane = planeAt(perspective, o);
+  const seen = sub(p, o);
+  if (!plane) return seen;
+  const { back } = plane;
+  if (lift(back, seen).w < 1 - FURTHEST) {
+    // walls end to the side, floors at the horizon
+    if (plane.kind === "floor") seen.y = -FURTHEST / back[7];
+    else seen.x = -FURTHEST / back[6];
+  }
+  const { x, y, w } = lift(back, seen);
+  return { x: x / w, y: y / w };
 }
 
 /**
+ * How far off a place on the object's plane is (as `planePoint` gives it), with
+ * 1 for the object's origin. Things there are seen that many times smaller.
+ */
+export const distanceOf = (
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y">,
+  place: Vec,
+): number => {
+  const plane = planeAt(perspective, o);
+  return plane ? lift(plane.view, place).w : 1;
+};
+
+/**
  * Whether what is seen at `p` can be drawn on the plane through `o`: not beyond
- * the end of the wall, nor where it is cut off, almost beside the viewer.
+ * its end, nor where it is cut off, almost beside the viewer.
  */
 export function isOnPlane(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y">,
   p: Vec,
 ): boolean {
-  const wall = wallAt(perspective, o);
-  if (!wall) return true;
-  const toEnd = (p.x - o.x) / (wall.end - o.x || 1e-6);
-  return toEnd < 1 - MIN_WEIGHT && toEnd > 1 - 1 / MIN_WEIGHT;
+  const plane = planeAt(perspective, o);
+  if (!plane) return true;
+  const { w } = lift(plane.back, sub(p, o));
+  return w > MIN_WEIGHT && w < 1 / MIN_WEIGHT;
 }
 
 /**
  * The placement after moving within the object's plane (`by` as `planePoint`
- * measures it). Along a wall that also makes it smaller or bigger.
+ * measures it). Along a wall or floor that also makes it smaller or bigger.
  */
 export function slide(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y" | "scale">,
   by: Vec,
 ): Pick<Placement, "x" | "y" | "scale"> {
-  const wall = wallAt(perspective, o);
-  if (!wall) return { x: o.x + by.x, y: o.y + by.y, scale: o.scale };
-  // It can't pass the viewer or the end of the wall: it stops where its scale
+  const plane = planeAt(perspective, o);
+  if (!plane) return { x: o.x + by.x, y: o.y + by.y, scale: o.scale };
+  // It can't pass the viewer or the end of the plane: it stops where its scale
   // reaches a limit. Position and scale always belong together, or it would
-  // end up on another wall.
-  const asked = weightAt(wall.view, by);
+  // end up on another wall or floor.
+  const { view } = plane;
+  const asked = lift(view, by).w;
   const weight = Math.min(
     Math.max(asked, o.scale / MAX_SCALE),
     o.scale / MIN_SCALE,
   );
-  const along = asked === 1 ? by.x : (by.x * (weight - 1)) / (asked - 1);
-  const [width, , , drift] = wall.view;
+  // sideways it can always go, also when its scale is at a limit
+  const part =
+    weight === asked || Math.abs(asked - 1) < 1e-9
+      ? 1
+      : Math.min(1, Math.max(0, (weight - 1) / (asked - 1)));
+  const { x, y } = lift(view, scale(by, part));
   return {
-    x: o.x + (along * width) / weight,
-    y: o.y + (along * drift + by.y) / weight,
+    x: o.x + x / weight,
+    y: o.y + y / weight,
     scale: o.scale / weight,
   };
 }
 
-/** Flat on the page, or past the end of its wall. */
+/**
+ * Whether it doesn't move along a plane: flat on the page, past the end of its
+ * wall (the vanishing point was moved across it), or on a floor level with the
+ * viewer's eyes (the horizon was). There would be no way back from those.
+ */
 const isMovedFreely = (
   perspective: Perspective,
-  o: Pick<Placement, "plane" | "x" | "y">,
-) => (wallAt(perspective, o)?.distance ?? -1) < 0;
+  o: Pick<Placement, "plane" | "x" | "y" | "scale">,
+) => {
+  const plane = planeAt(perspective, o);
+  if (!plane) return true;
+  return plane.kind === "floor"
+    ? Math.abs(plane.distance) < o.scale
+    : plane.distance < 0;
+};
 
-/** The placement after a small step, along the wall if it is on one. */
-export const nudge = (
+/** Whether an object can be moved to where `p` is seen, and not beyond its plane. */
+export function canMoveTo(
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y" | "scale">,
+  p: Vec,
+): boolean {
+  const plane = planeAt(perspective, o);
+  return (
+    !plane || isMovedFreely(perspective, o) || lift(plane.back, sub(p, o)).w > 0
+  );
+}
+
+/** How long a small step in each of a plane's directions is seen, per unit. */
+const seenLengths = ([xx, yx, , xy, yy]: Projective): Vec => ({
+  x: Math.hypot(xx, xy),
+  y: Math.hypot(yx, yy),
+});
+
+/**
+ * The placement after a step in one of its plane's directions. It is as long as
+ * `by` as seen, or steps into the distance on a floor would hardly show. Towards
+ * a vanishing point it goes no more than halfway there.
+ */
+export function nudge(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y" | "scale">,
   by: Vec,
-): Pick<Placement, "x" | "y" | "scale"> =>
-  isMovedFreely(perspective, o)
-    ? { x: o.x + by.x, y: o.y + by.y, scale: o.scale }
-    : slide(perspective, o, by);
+): Pick<Placement, "x" | "y" | "scale"> {
+  const plane = planeAt(perspective, o);
+  if (!plane || isMovedFreely(perspective, o))
+    return { x: o.x + by.x, y: o.y + by.y, scale: o.scale };
+  const along = (length: number, seen: number, away: number) => {
+    const share = (length * away) / seen;
+    const step = share > 0.5 ? (length * 0.5) / share : length;
+    // each unit further away is seen a bit smaller than the one before
+    return step / (seen - step * away);
+  };
+  const { x, y } = seenLengths(plane.view);
+  return slide(perspective, o, {
+    x: along(by.x, x, plane.view[6]),
+    y: along(by.y, y, plane.view[7]),
+  });
+}
+
+/**
+ * Where to start something when the pointer is at `p`. At the horizon a floor
+ * is seen edge-on, so there it starts at least `room` further down, or up when
+ * it is on the ceiling. Within `tolerance` of the horizon `towards` decides
+ * which of them it is.
+ */
+export function clearOfHorizon(
+  perspective: Perspective,
+  plane: Plane,
+  p: Vec,
+  room = Math.min(40, eyeOf(perspective).distance / 20),
+  towards = p,
+  tolerance = 0,
+): Vec {
+  if (planeIn(perspective, plane) !== "floor") return { x: p.x, y: p.y };
+  const { y: horizon } = perspective;
+  const off = p.y - horizon;
+  const side =
+    Math.sign(Math.abs(off) > tolerance ? off : towards.y - horizon) || 1;
+  return { x: p.x, y: horizon + side * Math.max(room, side * off) };
+}
 
 /**
  * The placement after dragging the object by a spot seen at `from` to `to`,
- * along its plane; `straight` keeps to one of the plane's two directions. An
- * object past the end of its wall (the vanishing point was moved across it)
- * can be dragged anywhere, or there would be no way back.
+ * along its plane; `straight` keeps to one of the plane's two directions.
  */
 export function drag(
   perspective: Perspective,
@@ -303,7 +498,11 @@ export function drag(
     ? sub(to, from)
     : sub(planePoint(perspective, o, to), planePoint(perspective, o, from));
   if (straight) {
-    if (Math.abs(by.x) > Math.abs(by.y)) by.y = 0;
+    // the direction it is seen to go most: near the horizon a few pixels are a
+    // long way into the distance
+    const plane = isFree ? null : planeAt(perspective, o);
+    const seen = plane ? seenLengths(plane.view) : { x: 1, y: 1 };
+    if (Math.abs(by.x) * seen.x > Math.abs(by.y) * seen.y) by.y = 0;
     else by.x = 0;
   }
   return isFree
@@ -331,13 +530,8 @@ export interface Pose {
   toLocal(p: Vec): Vec;
   /** Canvas units per local unit at a local point. */
   scaleAt(p: Vec): number;
-  /** The vanishing point its depth goes to, on the canvas. */
-  depthEnd: Vec;
-  /**
-   * How fast a local point shrinks with depth: at depth d it is
-   * 1 / (1 + d × rate) times as big, and that much closer to `depthEnd`.
-   */
-  depthRate(p: Vec): number;
+  /** The line a local point follows on the canvas when it gets depth. */
+  depthLine(p: Vec): DepthLine;
 }
 
 export function poseOf(perspective: Perspective, o: Placement): Pose {
@@ -346,19 +540,36 @@ export function poseOf(perspective: Perspective, o: Placement): Pose {
   const matrix = compose(translation(o.x, o.y), rotation(scene.rotation));
   const upright = compose(scaling(o.scale, o.scale), rotation(scene.rotation));
   const fromUpright = invert(upright);
-  const toDrawn = (p: Vec) => (view ? applyProjective(view, p) : p);
-  const wall = wallAt(perspective, o);
-  const weight = (p: Vec) =>
-    view ? Math.max(MIN_WEIGHT, weightAt(view, p)) : 1;
+  const lifted = (p: Vec): Lifted =>
+    view ? lift(view.flat, p) : { ...p, w: 1 };
+  const toDrawn = (p: Vec) => (view ? seenAt(lifted(p)) : p);
+  const weight = (p: Vec) => Math.max(MIN_WEIGHT, lifted(p).w);
+  const step: Lifted = view?.depth ?? {
+    x: scene.vanishing.x / scene.distance,
+    y: scene.vanishing.y / scene.distance,
+    w: 1 / scene.distance,
+  };
   return {
     scene,
     toDrawn,
     toCanvas: (p) => applyMat(matrix, toDrawn(p)),
     toLocal: (p) => applyMat(fromUpright, planePoint(perspective, o, p)),
     scaleAt: (p) => o.scale / weight(p),
-    depthEnd: wall ? wall.depthEnd : { x: perspective.x, y: perspective.y },
-    depthRate: (p) =>
-      ((wall ? wall.recede : 1 / perspective.distance) * o.scale) / weight(p),
+    depthLine: (p) => {
+      const at = toDrawn(p);
+      const w = weight(p);
+      const by = {
+        x: (step.x - at.x * step.w) / w,
+        y: (step.y - at.y * step.w) / w,
+      };
+      const speed = Math.hypot(by.x, by.y);
+      return {
+        from: applyMat(matrix, at),
+        dir: applyMat(rotation(scene.rotation), scale(by, 1 / (speed || 1))),
+        speed,
+        rate: step.w / w,
+      };
+    },
   };
 }
 
@@ -371,10 +582,6 @@ export const NEAREST = -0.95;
 /** How much smaller something looks `depth` units further away (1 on the page). */
 export const depthScale = (depth: number, viewDistance: number) =>
   viewDistance / (viewDistance + Math.max(NEAREST * viewDistance, depth));
-
-/** The depth that gives `depthScale` = `k`. */
-export const depthForScale = (k: number, viewDistance: number) =>
-  viewDistance * (1 / k - 1);
 
 // ---- snapping -------------------------------------------------------------
 
@@ -472,24 +679,55 @@ export function snapToPerspective(
 
 // ---- depth handle ---------------------------------------------------------
 
-export interface DepthHandle {
-  /** The corner it belongs to, and that corner at the depth it has now. */
+/** The line a point follows on the canvas when it gets depth. */
+export interface DepthLine {
+  /** Where it is without depth, and which way it goes. */
   from: Vec;
-  back: Vec;
-  at: Vec;
-  /** The vanishing point. */
-  to: Vec;
-  /** `depthRate` of the corner. */
+  dir: Vec;
+  /** How far it goes for the first bit of depth, per unit. */
+  speed: number;
+  /**
+   * How fast it slows down: 1 / rate is the depth that makes it half as big.
+   * It is 0 for a line that doesn't run to a vanishing point.
+   */
   rate: number;
+}
+
+/** How far along the line something is at a depth. */
+const offsetFor = ({ speed, rate }: DepthLine, depth: number) =>
+  (depth * speed) / (1 + Math.max(NEAREST, depth * rate));
+
+/** The depth of something that far along the line. */
+export const depthAt = ({ speed, rate }: DepthLine, offset: number) =>
+  offset / (speed - offset * rate);
+
+/** How far it is to the vanishing point. */
+const lengthOf = ({ speed, rate }: DepthLine) =>
+  rate > 0 ? speed / rate : Infinity;
+
+/** How far along the line `p` is, or the spot on the line next to it. */
+export const offsetTo = ({ from, dir }: DepthLine, p: Vec) =>
+  dot(dir, sub(p, from));
+
+/** The last bit before the vanishing point is out of reach: depth is endless there. */
+export const furthestOffset = (line: DepthLine) => lengthOf(line) * FURTHEST;
+
+export interface DepthHandle {
+  line: DepthLine;
+  /** The corner at the depth it has now, and how far along the line that is. */
+  back: Vec;
+  offset: number;
+  at: Vec;
+  /** The vanishing point, if the line runs to one. */
+  to: Vec | null;
 }
 
 /**
  * Where on the canvas to put the handle that sets a depth: it slides along the
- * line from a corner of the shape's box (in local coordinates) to the vanishing
- * point. `px` is the size of a screen pixel. `rank` picks another corner than
- * the best one, to keep two handles apart. `seenAs` is for a shape that keeps
- * its looks when it moves to the plane of `pose`. Null when the shape sits on
- * the vanishing point.
+ * line that a corner of the shape's box (in local coordinates) follows. `px` is
+ * the size of a screen pixel. `rank` picks another corner than the best one, to
+ * keep two handles apart. `seenAs` is for a shape that keeps its looks when it
+ * moves to the plane of `pose`. Null when the shape sits on the vanishing point.
  */
 export function depthHandle(
   box: BBox,
@@ -499,35 +737,34 @@ export function depthHandle(
   rank = 0,
   seenAs: Pose = pose,
 ): DepthHandle | null {
-  const to = pose.depthEnd;
-  const corners = [
+  const lines = [
     { x: box.minX, y: box.minY },
     { x: box.maxX, y: box.minY },
     { x: box.maxX, y: box.maxY },
     { x: box.minX, y: box.maxY },
   ]
-    .map(seenAs.toCanvas)
-    .sort((a, b) => distance(a, to) - distance(b, to));
+    .map((p) => (seenAs === pose ? p : pose.toLocal(seenAs.toCanvas(p))))
+    .map(pose.depthLine);
+  /** How far it still is to the end, or to one when there is none. */
+  const left = (line: DepthLine) =>
+    line.rate > 0 ? lengthOf(line) : -dot(line.dir, line.from);
+  lines.sort((a, b) => left(a) - left(b));
   // the nearest corner's back edge is the one in view, but a corner almost at
   // the vanishing point leaves no room to drag
-  const isRoomy = (p: Vec) => distance(p, to) > 60 * px;
-  const roomy = corners.filter(isRoomy);
-  const tight = corners.filter((p) => !isRoomy(p)).reverse();
-  const from = [...roomy, ...tight][rank % 4];
-  const rate = pose.depthRate(pose.toLocal(from));
-  const back = lerp(to, from, depthScale(depth, 1 / rate));
-  const length = distance(back, to);
-  if (length < 1e-6) return null;
-  // kept clear of the resize handle at the corner
-  const gap = Math.min(24 * px, length / 2);
-  return { from, back, at: lerp(back, to, gap / length), to, rate };
+  const isRoomy = (line: DepthLine) => lengthOf(line) > 60 * px;
+  const roomy = lines.filter(isRoomy);
+  const tight = lines.filter((line) => !isRoomy(line)).reverse();
+  const line = [...roomy, ...tight][rank % 4];
+  const offset = offsetFor(line, depth);
+  const length = lengthOf(line);
+  if (!(length - offset > 1e-6)) return null;
+  const along = (d: number) => add(line.from, scale(line.dir, d));
+  return {
+    line,
+    offset,
+    back: along(offset),
+    // kept clear of the resize handle at the corner
+    at: along(offset + Math.min(24 * px, (length - offset) / 2)),
+    to: length < Infinity ? along(length) : null,
+  };
 }
-
-/**
- * The `depthScale` for a point dragged along the handle's line: 1 at the
- * corner, towards 0 at the vanishing point.
- */
-export const scaleAlong = (corner: Vec, vanishing: Vec, p: Vec) => {
-  const axis = sub(corner, vanishing);
-  return dot(sub(p, vanishing), axis) / dot(axis, axis);
-};

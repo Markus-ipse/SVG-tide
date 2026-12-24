@@ -6,10 +6,10 @@ import { poseOf } from "../core/perspective";
 import { projectGeometry } from "../core/project";
 import { shapeBounds, shapeToGeometry } from "../core/shapes";
 import { getModifier } from "../modifiers";
-import { Vec, add, distance, scale as times, sub } from "../core/vec";
+import { Vec, add, scale as times, sub } from "../core/vec";
 import { useStore } from "../state/store";
 import { PERSPECTIVE } from "./PerspectiveGuides";
-import { depthHandles, placeDepthHandle } from "./depthHandles";
+import { depthHandles, depthTargets, placeDepthHandles } from "./depthHandles";
 
 const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
@@ -60,10 +60,13 @@ export function SelectionOverlay({
   };
   const midX = (box.minX + box.maxX) / 2;
   const midY = (box.minY + box.maxY) / 2;
-  const handles = useMemo(
-    () => depthHandles({ shape, modifiers, plane }, perspective),
-    [shape, modifiers, plane, perspective],
+  const { enabled } = perspective;
+  const targets = useMemo(
+    () => depthTargets({ shape, modifiers }, enabled),
+    [shape, modifiers, enabled],
   );
+  const handles = depthHandles(object, perspective, targets);
+  const places = placeDepthHandles(handles, object, perspective, px);
   const flat = useMemo(() => shapeToGeometry(shape), [shape]);
   const outline = useMemo(
     () => projectGeometry(flat, pose.scene).map(pathData).join(""),
@@ -75,12 +78,14 @@ export function SelectionOverlay({
     projectGeometry([[polyline(points, closed)]], pose.scene)
       .map(pathData)
       .join("");
+  /** The spot so many screen pixels outside the box, from a local point on it. */
+  const outside = (edge: Vec, dir: Vec, pixels: number) => {
+    const from = at(edge);
+    const by = sub(at(add(edge, times(dir, pixels * unit))), from);
+    return add(from, times(by, (pixels * px) / (Math.hypot(by.x, by.y) || 1)));
+  };
   const top = at({ x: midX, y: box.minY });
-  const above = sub(at({ x: midX, y: box.minY - 22 * unit }), top);
-  const rotateAt = add(
-    top,
-    times(above, (22 * px) / (Math.hypot(above.x, above.y) || 1)),
-  );
+  const rotateAt = outside({ x: midX, y: box.minY }, { x: 0, y: -1 }, 22);
 
   return (
     <>
@@ -188,13 +193,14 @@ export function SelectionOverlay({
       </g>
 
       {handles.map((handle, i) => {
-        const depth = placeDepthHandle(handle, object, perspective, px);
+        const depth = places[i];
         if (!depth) return null;
-        const { back, at, to } = depth;
+        const { back, at } = depth;
         // the line starts where the handle can't go beyond: at the corner, or
         // further out when it has been pulled towards the viewer
-        const isNearer = distance(back, to) > distance(depth.from, to);
-        const from = isNearer ? back : depth.from;
+        const from = depth.offset < 0 ? back : depth.line.from;
+        // without a vanishing point it goes no further than the handle
+        const to = depth.to ?? at;
         const r = 5.5 * px;
         return (
           <g key={`${handle.modifierId ?? "new"} ${handle.plane}`}>
@@ -236,12 +242,12 @@ export function SelectionOverlay({
           const guides = gizmo.guides?.(m.params);
           // A single axis line can be grabbed anywhere along it, so park its
           // handle just outside the bounding box, clear of the resize handles.
-          const spot = { ...p };
-          if (guides?.vertical && !guides.horizontal)
-            spot.y = box.maxY + 26 * unit;
-          if (guides?.horizontal && !guides.vertical)
-            spot.x = box.maxX + 26 * unit;
-          const h = at(spot);
+          const h =
+            guides?.vertical && !guides.horizontal
+              ? outside({ x: p.x, y: box.maxY }, { x: 0, y: 1 }, 26)
+              : guides?.horizontal && !guides.vertical
+                ? outside({ x: box.maxX, y: p.y }, { x: 1, y: 0 }, 26)
+                : at(p);
           return (
             <g key={m.id}>
               <g

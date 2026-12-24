@@ -13,6 +13,7 @@ import {
   evaluateStack,
   exportSvg,
   objectFilter,
+  heldAt,
   rotateAboutCenter,
 } from "./evaluate";
 import {
@@ -45,14 +46,17 @@ import {
   Placement,
   Scene,
   defaultPerspective,
-  depthForScale,
+  depthAt,
   depthHandle,
   depthScale,
   drag,
+  canMoveTo,
+  clearOfHorizon,
+  furthestOffset,
   moveTo,
   nudge,
   poseOf,
-  scaleAlong,
+  offsetTo,
   sceneFor,
   slide,
   snapToPerspective,
@@ -60,6 +64,7 @@ import {
 import { projectGeometry } from "./project";
 import {
   Vec,
+  add,
   applyMat,
   compose,
   cross,
@@ -70,7 +75,8 @@ import {
   toRadians,
   translation,
 } from "./vec";
-import { depthHandles } from "../ui/depthHandles";
+import { depthHandles, placeDepthHandles } from "../ui/depthHandles";
+import { shapeOnPlane } from "../ui/drawnShape";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -719,7 +725,7 @@ describe("perspective", () => {
     rotation: 0,
     scale: 1,
     view: null,
-    fromBehind: false,
+    light: { x: -1 / Math.sqrt(5), y: -2 / Math.sqrt(5), base: 0 },
   });
   /** An object at the canvas origin, with the vanishing point at `v`. */
   const poseAt = (v: Vec) =>
@@ -1190,11 +1196,9 @@ describe("perspective", () => {
 
   it("puts depth handles on copies in view, each on its own corner", () => {
     const row = mod("array", { count: 3, relativeX: 2, offsetDepth: 100 });
+    const flat = { x: 0, y: 0, rotation: 0, plane: "page", scale: 1 } as const;
     const handles = (modifiers: ModifierInstance[], enabled = true) =>
-      depthHandles(
-        { shape: rect, modifiers, plane: "page" },
-        { enabled, points: 1 },
-      );
+      depthHandles({ ...flat, shape: rect, modifiers }, { ...persp, enabled });
     const boxes = handles([row]).map((h) => [h.key, h.box.minX, h.box.maxX]);
     // the second copy sets the spacing; the first gets the new Extrude
     expect(boxes).toEqual([
@@ -1208,10 +1212,7 @@ describe("perspective", () => {
     expect(handles([], false)).toEqual([]);
     expect(handles([{ ...row, enabled: false }])).toHaveLength(1);
     expect(
-      depthHandles(
-        { shape: newText(""), modifiers: [], plane: "page" },
-        { enabled: true, points: 1 },
-      ),
+      depthHandles({ ...flat, shape: newText(""), modifiers: [] }, persp),
     ).toEqual([]);
   });
 
@@ -1303,11 +1304,13 @@ describe("perspective", () => {
     const box = shapeBounds(rect);
     const v = { x: 400, y: -200 };
     const handle = depthHandle(box, poseAt(v), 300, 1)!;
-    expect(handle.from).toEqual({ x: 100, y: 0 }); // nearest the point
-    expect(handle.to).toEqual(v);
-    const k = scaleAlong(handle.from, v, handle.back);
+    const { line, back, to, offset } = handle;
+    expect(line.from).toEqual({ x: 100, y: 0 }); // nearest the point
+    expect(distance(to!, v)).toBeLessThan(1e-9);
+    const k = distance(back, v) / distance(line.from, v);
     expect(k).toBeCloseTo(depthScale(300, 800), 9);
-    expect(depthForScale(k, 1 / handle.rate)).toBeCloseTo(300, 9);
+    expect(offsetTo(line, back)).toBeCloseTo(offset, 9);
+    expect(depthAt(line, offset)).toBeCloseTo(300, 9);
     const point = { minX: 5, minY: 5, maxX: 5, maxY: 5 };
     expect(depthHandle(point, poseAt({ x: 5, y: 5 }), 0, 1)).toBeNull();
   });
@@ -1329,7 +1332,7 @@ describe("perspective", () => {
   });
 });
 
-describe("two-point perspective", () => {
+describe("walls, floors and ceilings", () => {
   const two: Perspective = {
     ...defaultPerspective(800, 600),
     enabled: true,
@@ -1338,6 +1341,7 @@ describe("two-point perspective", () => {
     right: 1000,
     y: 240,
   };
+  const one: Perspective = { ...two, points: 1, x: 350, distance: 700 };
   const ends = { left: { x: -200, y: 240 }, right: { x: 1000, y: 240 } };
   const place = (o: Partial<Placement> = {}): Placement => ({
     x: 300,
@@ -1369,44 +1373,99 @@ describe("two-point perspective", () => {
 
   /**
    * The same worked out with plain 3D coordinates: the viewer at the origin
-   * looks along z at a page 600 away; `d` is depth from the object's plane.
+   * looks along z, y down, at a page `eye` away. The object's plane runs along
+   * `u` and `v`, and its depth along `n`.
    */
-  const project3D = (o: Placement, p: Vec, d = 0): Vec => {
-    const s = Math.SQRT1_2 * (o.plane === "right" ? 1 : -1);
-    const turned = applyMat(rotation(toRadians(o.rotation)), p);
-    const [u, v, w] = [turned.x, turned.y, d].map((n) => n * o.scale);
-    // the wall runs right and away (or nearer), its depth to the other side
-    const x = o.x - 400 + u * Math.SQRT1_2 - w * s;
-    const y = o.y - 240 + v;
-    const z = 600 + u * s + w * Math.SQRT1_2;
-    return { x: 400 + (x * 600) / z, y: 240 + (y * 600) / z };
+  const camera = (o: Pick<Placement, "plane" | "x" | "y">, p = two) => {
+    const isOne = p.points === 1;
+    const eye = isOne ? p.distance : (p.right - p.left) / 2;
+    const middle = isOne ? p.x : (p.left + p.right) / 2;
+    const s = Math.SQRT1_2;
+    const up = o.y > p.y ? -1 : 1; // or down, from a ceiling
+    const [u, v, n] = {
+      page: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      right: [
+        [s, 0, s],
+        [0, 1, 0],
+        [-s, 0, s],
+      ],
+      left: [
+        [s, 0, -s],
+        [0, 1, 0],
+        [s, 0, s],
+      ],
+      floor: isOne
+        ? [
+            [1, 0, 0],
+            [0, 0, up],
+            [0, up, 0],
+          ]
+        : [
+            [s, 0, s],
+            [-s * up, 0, s * up],
+            [0, up, 0],
+          ],
+    }[o.plane];
+    return { eye, middle, spot: [o.x - middle, o.y - p.y, eye], u, v, n };
   };
+  const project3D = (o: Placement, p: Vec, d = 0, by = two): Vec => {
+    const { eye, middle, spot, u, v, n } = camera(o, by);
+    const turned = applyMat(rotation(toRadians(o.rotation)), p);
+    const [x, y, z] = spot.map(
+      (at, i) => at + (turned.x * u[i] + turned.y * v[i] + d * n[i]) * o.scale,
+    );
+    return { x: middle + (x * eye) / z, y: by.y + (y * eye) / z };
+  };
+  /** Every kind of plane, with the perspective to see it in. */
+  const kinds = [
+    [two, "right"],
+    [two, "left"],
+    [two, "floor"],
+    [one, "floor"],
+  ] as const;
 
-  it("sees a wall like a camera would, and finds the way back", () => {
+  it("sees a plane like a camera would, and finds the way back", () => {
     const rnd = random(7);
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 400; i++) {
+      const [by, plane] = kinds[i % 4];
+      // floors above and below the horizon, at 240, but not right at it
+      const y = rnd() * 560;
       const o = place({
         x: rnd() * 1000 - 100,
-        y: rnd() * 600,
+        y: y < 220 ? y : y + 40,
         rotation: rnd() * 360,
-        plane: i % 2 ? "left" : "right",
+        plane,
         scale: 0.5 + rnd(),
       });
-      const pose = poseOf(two, o);
+      const pose = poseOf(by, o);
       const p = { x: rnd() * 200 - 100, y: rnd() * 200 - 100 };
-      const seen = project3D(o, p);
+      const seen = project3D(o, p, 0, by);
       expectClose(pose.toCanvas(p), seen);
       expectClose(pose.toLocal(seen), p, 4);
       // and the handle's idea of what a depth looks like
-      const k = depthScale(80, 1 / pose.depthRate(p));
-      expectClose(lerp(pose.depthEnd, seen, k), project3D(o, p, 80));
+      const line = pose.depthLine(p);
+      const deeper = project3D(o, p, 80, by);
+      expect(distance(line.from, deeper) * 1e6).toBeCloseTo(
+        offsetTo(line, deeper) * 1e6,
+        0,
+      );
+      expect(depthAt(line, offsetTo(line, deeper))).toBeCloseTo(80, 4);
     }
   });
 
   it("draws boxes whose edges all run to a vanishing point or straight up", () => {
-    for (const plane of ["left", "right"]) {
-      const doc = load({ plane, modifiers: [mod("extrude", { depth: 80 })] });
-      const pieces = onCanvas(doc.objects[0]);
+    for (const at of [
+      { plane: "left" },
+      { plane: "right" },
+      { plane: "floor" },
+      { plane: "floor", y: 90 }, // from the ceiling
+    ]) {
+      const modifiers = [mod("extrude", { depth: 80 })];
+      const pieces = onCanvas(load({ ...at, modifiers }).objects[0]);
       expect(pieces).toHaveLength(3); // the front, its top or bottom, a side
       const used = new Set<string>();
       for (const [s] of pieces) {
@@ -1433,42 +1492,56 @@ describe("two-point perspective", () => {
   it("shows the side of a box that a view line meets first", () => {
     const rnd = random(11);
     let hits = 0;
-    for (let i = 0; i < 60; i++) {
-      const o = load({
+    let crossing = 0;
+    for (let i = 0; i < 120; i++) {
+      const [by, plane] = kinds[i % 4];
+      const y = rnd() * 560;
+      const doc = {
         x: rnd() * 700,
-        y: rnd() * 600,
-        plane: i % 2 ? "left" : "right",
+        y: y < 220 ? y : y + 40,
+        plane,
         scale: 0.6 + rnd(),
+      };
+      const { eye, middle, spot, u, v, n } = camera(doc, by);
+      // on a floor they can be lower or higher than the viewer's eyes
+      const eyes = Math.abs(doc.y - 240) / doc.scale;
+      const depth = plane === "floor" ? eyes * (0.3 + rnd()) : 60;
+      if (plane === "floor" && depth > eyes) crossing++;
+      const o = load({
+        ...doc,
         modifiers: [
-          mod("extrude", { depth: 60 }),
+          mod("extrude", { depth }),
           mod("array", {
             count: 3,
-            relativeX: rnd() * 2,
+            // side by side at different heights, or one after the other
+            ...(i % 8 < 4
+              ? { relativeX: 1.1 + rnd(), offsetDepth: (rnd() - 0.3) * depth }
+              : {
+                  relativeX: rnd() * 2,
+                  offsetDepth: depth + 10 + rnd() * 100,
+                }),
             relativeY: 0,
-            offsetDepth: 70 + rnd() * 100,
           }),
         ],
       }).objects[0];
-      const pieces = onCanvas(o);
+      const pieces = onCanvas(o, by);
       const boxes = evaluateStack(o.shape, o.modifiers).map((piece) => ({
         ...bounds([piece]),
         ...piece[0].depth!,
       }));
-      const s = Math.SQRT1_2 * (o.plane === "right" ? 1 : -1);
       const area = bounds(pieces);
-      for (let n = 0; n < 40; n++) {
+      for (let look = 0; look < 40; look++) {
         const p = {
           x: area.minX + rnd() * (area.maxX - area.minX),
           y: area.minY + rnd() * (area.maxY - area.minY),
         };
         // the view line in the object's own coordinates: origin and direction
-        const local = ([x, y, z]: number[]) => [
-          (x * Math.SQRT1_2 + z * s) / o.scale,
-          y / o.scale,
-          (z * Math.SQRT1_2 - x * s) / o.scale,
-        ];
-        const from = local([400 - o.x, 240 - o.y, -600]);
-        const dir = local([p.x - 400, p.y - 240, 600]);
+        const local = (a: number[]) =>
+          [u, v, n].map(
+            (b) => (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / o.scale,
+          );
+        const from = local(spot.map((at) => -at));
+        const dir = local([p.x - middle, p.y - 240, eye]);
         let truth = "nothing";
         let nearest = Infinity;
         for (const b of boxes) {
@@ -1508,7 +1581,8 @@ describe("two-point perspective", () => {
         if (truth !== "nothing") hits++;
       }
     }
-    expect(hits).toBeGreaterThan(500);
+    expect(hits).toBeGreaterThan(1000);
+    expect(crossing).toBeGreaterThan(10);
   });
 
   it("keeps a circle on a wall round, and thins its outline with distance", () => {
@@ -1525,13 +1599,17 @@ describe("two-point perspective", () => {
       }
       from = seg.to;
     }
-    const thickness = (x: number) => {
-      const at = slide(two, place(), { x, y: 0 });
-      // the same circle further along the same wall
-      return onCanvas(load({ shape: circle, ...at }).objects[0])[0][0]
-        .strokeScale!;
-    };
-    expect(thickness(500)).toBeLessThan(thickness(0) * 0.75);
+    for (const modifiers of [[], [mod("extrude", { depth: 40 })]]) {
+      const thickness = (x: number) => {
+        // the same circle further along the same wall
+        const shape = { ...circle, cx: x };
+        const seen = onCanvas(load({ shape, modifiers }).objects[0]);
+        return seen.map(([s]) => s.strokeScale!);
+      };
+      expect(Math.max(...thickness(500))).toBeLessThan(
+        Math.min(...thickness(0)) * 0.75,
+      );
+    }
   });
 
   it("cuts off what is beside or behind the viewer", () => {
@@ -1758,11 +1836,489 @@ describe("two-point perspective", () => {
   it("offers a depth handle to each side until the object is on a wall", () => {
     const planes = (o: object) =>
       depthHandles(
-        { shape: rect, modifiers: [], plane: "page", ...o },
+        { ...place(), shape: rect, modifiers: [], plane: "page", ...o },
         two,
       ).map((h) => h.plane);
     expect(planes({})).toEqual(["right", "left"]);
     expect(planes({ plane: "left" })).toEqual(["left"]);
+  });
+
+  it("slides along a floor and a ceiling, up to the horizon", () => {
+    for (const by of [one, two])
+      for (const y of [500, 60]) {
+        const o = place({ plane: "floor", y, scale: 0.8 });
+        // the same plane at the same height, whatever way it was moved
+        const height = (p: Pick<Placement, "y" | "scale">) =>
+          (p.y - 240) / p.scale;
+        const target = { x: 520, y: y > 240 ? 330 : 190 };
+        const moved = { ...o, ...moveTo(by, o, target) };
+        expectClose(moved, target);
+        expect(moved.scale).toBeLessThan(0.8); // further off
+        expect(height(moved)).toBeCloseTo(height(o), 6);
+        expectClose(moveTo(by, moved, o), o);
+        // pointing past the horizon doesn't turn a floor into a ceiling
+        const far = moveTo(by, o, { x: 300, y: 480 - y });
+        expect(Math.sign(far.y - 240)).toBe(Math.sign(y - 240));
+        expect(height(far)).toBeCloseTo(height(o), 3);
+        // the arrow keys: one step away and one back
+        const step = { x: 0, y: y > 240 ? -10 : 10 };
+        const away = { ...o, ...nudge(by, o, step) };
+        expect(away.scale).toBeLessThan(0.8);
+        expect(height(away)).toBeCloseTo(height(o), 6);
+      }
+    // with one point the wall sides mean nothing, but the floor does
+    expect(slide(one, place({ plane: "left" }), { x: 9, y: 9 })).toEqual({
+      x: 309,
+      y: 409,
+      scale: 1,
+    });
+  });
+
+  it("holds what stands out from its plane by the foot of what is grabbed", () => {
+    /** Where a spot on the object is seen before and after dragging `at`. */
+    const follow = (
+      o: SceneObject,
+      by: Perspective,
+      at: Vec,
+      step: Vec,
+      spot: Vec,
+      depth = 0,
+    ) => {
+      const held = heldAt(o, at, by);
+      const to = { ...o, ...drag(by, o, held, add(held, step)) };
+      const before = project3D(o, spot, depth, by);
+      return sub(project3D(to, spot, depth, by), before);
+    };
+    for (const by of [one, two])
+      for (const y of [450, 30]) {
+        const modifiers = [mod("extrude", { depth: 400 })];
+        const o = load({ plane: "floor", y, modifiers }, by).objects[0];
+        const up = y > 240 ? -1 : 1;
+        // however high it is grabbed, it goes along with the pointer
+        for (const height of [80, 160, 210, 300])
+          for (const step of [
+            { x: 20, y: 0 },
+            { x: 0, y: 10 },
+          ]) {
+            const at = { x: 310, y: y + up * height };
+            const middle = { x: 50, y: 25 };
+            const moved = follow(o, by, at, step, middle);
+            expect(distance(moved, step)).toBeLessThan(5);
+          }
+        // on the floor it is the spot itself that follows
+        const flat = load({ plane: "floor", y }, by).objects[0];
+        expect(heldAt(flat, { x: 1, y: 2 }, by)).toEqual({ x: 1, y: 2 });
+      }
+
+    // a box far from the origin of its row is not held by that origin
+    const box = { kind: "rect", x: -30, y: -30, width: 60, height: 60 };
+    const row = (step: object) => [
+      mod("extrude", { depth: 60 }),
+      mod("array", { count: 6, relativeX: 0, relativeY: 0, ...step }),
+    ];
+    const wall = {
+      x: 850,
+      y: 300,
+      shape: box,
+      modifiers: row({ relativeX: -1.5 }),
+    };
+    const near = load(wall, two).objects[0];
+    // the middle of the side that the nearest box turns to the viewer
+    const side = { x: -480, y: 0 };
+    const at = project3D(near, side, 30, two);
+    for (const x of [-60, -20, 20])
+      expect(
+        distance(follow(near, two, at, { x, y: 0 }, side, 30), { x, y: 0 }),
+      ).toBeLessThan(Math.abs(x) / 3);
+    const floor = {
+      x: 300,
+      y: 520,
+      plane: "floor",
+      shape: box,
+      modifiers: row({ relativeY: -3 }),
+    };
+    const far = load(floor, one).objects[0];
+    const front = { x: 0, y: -870 };
+    const pulled = follow(
+      far,
+      one,
+      project3D(far, front, 30, one),
+      { x: 0, y: -40 },
+      front,
+    );
+    // of boxes behind each other it is the first one that is held
+    const tall = row({ relativeY: -1.2 });
+    tall[0] = mod("extrude", { depth: 200 });
+    for (const modifiers of [tall, [...tall].reverse()]) {
+      const queue = load({ ...floor, modifiers }, one).objects[0];
+      const seen = project3D(queue, { x: 0, y: 30 }, 100, one);
+      const foot = project3D(queue, { x: 0, y: 30 }, 0, one);
+      expectClose(heldAt(queue, seen, one), foot, 1);
+    }
+    // (a bit less, because it is above the floor)
+    expect(distance(pulled, { x: 0, y: -40 })).toBeLessThan(10);
+  });
+
+  it("steps as far as it looks, and never to the viewer or the horizon", () => {
+    for (const by of [one, two])
+      for (const plane of ["floor", "left", "right"] as const)
+        for (const [x, y] of [
+          [300, 450],
+          [300, 248],
+          [300, 232],
+          [300, 30],
+          [975, 245],
+          [-180, 250],
+        ])
+          for (const size of [1, 10]) {
+            const o = place({ plane, x, y });
+            for (const step of [
+              { x: size, y: 0 },
+              { x: -size, y: 0 },
+              { x: 0, y: size },
+              { x: 0, y: -size },
+            ]) {
+              const to = nudge(by, o, step);
+              const about = `${by.points} ${plane} ${x},${y} ${JSON.stringify(step)}`;
+              const length = distance(to, o);
+              expect(length, about).toBeLessThan(size + 1e-6);
+              // only right at a vanishing point it is less
+              const room = Math.min(
+                ...Object.values(ends).map((end) => distance(o, end)),
+                distance(o, by),
+              );
+              if (room > 2 * size && Math.abs(y - 240) > 2 * size)
+                expect(length, about).toBeCloseTo(size, 6);
+              expect(to.scale).toBeGreaterThan(0.4);
+              expect(to.scale).toBeLessThan(11);
+            }
+          }
+  });
+
+  it("keeps a real position when it is moved from the largest scale", () => {
+    const o = place({ plane: "floor", x: 400, y: 248, scale: 8 / 68 });
+    const near = { ...o, ...moveTo(one, o, { x: 400, y: 1e6 }) };
+    expect(near.scale).toBeCloseTo(100, 6);
+    // rounding can put it a hair over the largest scale
+    near.scale = 100.00000000000001;
+    for (const by of [
+      { x: 10, y: 0 },
+      { x: 0, y: 10 },
+      { x: -1, y: -1 },
+    ]) {
+      const { x, y, scale } = slide(one, near, by);
+      expect([x, y, scale].every(Number.isFinite)).toBe(true);
+      expect(scale).toBeLessThan(100.001);
+    }
+    expect(slide(one, near, { x: 10, y: 0 }).x).toBeCloseTo(near.x + 10, 4);
+    // and under the smallest one, where it can still go sideways
+    const far = { ...o, scale: 0.0009999999999999998 };
+    expect(slide(one, far, { x: 10, y: 0 }).x).toBeCloseTo(far.x + 10, 4);
+  });
+
+  it("keeps to the direction that it is seen to go, with Shift", () => {
+    const o = place({ plane: "floor", y: 300 });
+    const sideways = drag(one, o, o, { x: 360, y: 308 }, true);
+    expect(sideways.y).toBeCloseTo(300, 6);
+    expect(sideways.x).toBeGreaterThan(340);
+    const deeper = drag(one, o, o, { x: 306, y: 280 }, true);
+    expect(deeper.y).toBeCloseTo(280, 6);
+  });
+
+  it("stops at the horizon without drifting sideways", () => {
+    for (const by of [one, two])
+      for (const y of [450, 30]) {
+        const o = place({ plane: "floor", y });
+        const beyond = { x: 300, y: 480 - y };
+        let at = { ...o };
+        for (let i = 0; i < 4; i++) {
+          at = { ...at, ...moveTo(by, at, beyond) };
+          expect(at.x).toBeCloseTo(300, 4);
+          expect((at.y - 240) / (y - 240)).toBeGreaterThan(0);
+        }
+        expect(at.scale).toBeCloseTo(0.001, 6);
+        expectClose(moveTo(by, at, o), o, 1);
+        // so a position typed in the panel is only used on this side of it
+        expect(canMoveTo(by, o, beyond)).toBe(false);
+        expect(canMoveTo(by, o, { x: 300, y: 240 + (y - 240) / 2 })).toBe(true);
+        // a step is as long as it looks, also into the distance
+        const step = nudge(by, o, { x: 0, y: 1 });
+        expect(distance(step, o)).toBeCloseTo(1, 1);
+      }
+    // the horizon was dragged right to it: it can go anywhere from there
+    const level = place({ plane: "floor", y: 240.5 });
+    expect(moveTo(one, level, { x: 310, y: 400 })).toEqual({
+      x: 310,
+      y: 400,
+      scale: 1,
+    });
+    expect(canMoveTo(one, level, { x: 310, y: 90 })).toBe(true);
+  });
+
+  it("draws a floor from the horizon to the pointer", () => {
+    for (const by of [one, two])
+      for (const tool of ["rect", "ellipse", "polygon"] as const)
+        for (const [a, b] of [
+          [240, 580],
+          [243, 580],
+          [237, 580], // started just on the other side
+          [240, 20],
+          [580, 246], // and from the viewer to the horizon
+          [580, 200],
+          [20, 236],
+          [260, 580],
+          [580, 250],
+          [400, 520],
+        ]) {
+          const end = { x: 700, y: b };
+          const drawn = shapeOnPlane(
+            by,
+            tool,
+            "floor",
+            { x: 200, y: a },
+            end,
+            false,
+            8,
+          );
+          const o = { ...load({}, by).objects[0], ...drawn, plane: "floor" };
+          const about = `${by.points} ${tool} ${a}-${b}`;
+          // its corner is under the pointer, so nothing of it is cut off
+          const { shape } = o;
+          const { minX, minY, maxX, maxY } =
+            shape.kind === "polygon"
+              ? // the box it was dragged out in, which it doesn't fill
+                shapeBounds({ ...shape, kind: "ellipse" })
+              : shapeBounds(shape);
+          const pose = poseOf(by, o as SceneObject);
+          const corners = [minX, maxX].flatMap((x) =>
+            [minY, maxY].map((y) => pose.toCanvas({ x, y })),
+          );
+          // past the horizon it stops just before it
+          const stop = b === 200 ? { ...end, y: 246.8 } : end;
+          const off = Math.min(...corners.map((p) => distance(p, stop)));
+          expect(off, about).toBeLessThan(6);
+          const box = bounds(onCanvas(o as SceneObject, by));
+          const nearest = Math.abs(b - 240) > Math.abs(a - 240) ? b : a;
+          const reach = nearest > 240 ? box.maxY : box.minY;
+          if (by === one)
+            expect(Math.abs(reach - nearest), about).toBeLessThan(6);
+          // nothing about it is too big or too small to be saved
+          const saved = load({ ...drawn, plane: "floor" }, by).objects[0];
+          expect(saved, about).toMatchObject({ ...drawn, plane: "floor" });
+        }
+    // Shift makes a square that can go on past the viewer: it is cut off there,
+    // but where it started stays in view
+    for (const by of [one, two])
+      for (const x of [250, 500, 900, 1900, 3000]) {
+        const from = { x: 200, y: 300 };
+        const to = { x, y: 310 };
+        const drawn = shapeOnPlane(by, "rect", "floor", from, to, true, 8);
+        const o = load({ ...drawn, plane: "floor" }, by).objects[0];
+        expect(o).toMatchObject({ ...drawn, plane: "floor" });
+        const { minX, minY, maxX, maxY } = shapeBounds(o.shape);
+        expect(maxX - minX).toBeCloseTo(maxY - minY, 6);
+        expect(o.scale).toBeLessThan(5);
+        const pose = poseOf(by, o);
+        const off = [minX, maxX].flatMap((x) =>
+          [minY, maxY].map((y) => distance(pose.toCanvas({ x, y }), from)),
+        );
+        expect(Math.min(...off)).toBeLessThan(0.1);
+      }
+    // a text is moved to where it can be seen
+    expect(clearOfHorizon(one, "floor", { x: 9, y: 240 }).y).toBe(275);
+    expect(clearOfHorizon(two, "floor", { x: 9, y: 230 }).y).toBe(210);
+    expect(clearOfHorizon(one, "floor", { x: 9, y: 300 }).y).toBe(300);
+    expect(clearOfHorizon(two, "right", { x: 9, y: 240 }).y).toBe(240);
+    const far = { ...one, distance: 8000 };
+    expect(clearOfHorizon(far, "floor", { x: 9, y: 300 }).y).toBe(300);
+    // on the page and on a wall a shape starts and ends where it always did
+    for (const plane of ["page", "right"] as const) {
+      const a = { x: 200, y: 240 };
+      const { shape, ...at } = shapeOnPlane(
+        two,
+        "rect",
+        plane,
+        a,
+        { x: 300, y: 300 },
+        false,
+        8,
+      );
+      expect(shape).toMatchObject({ kind: "rect" });
+      const { x, y } = shape as Extract<Shape, { kind: "rect" }>;
+      const pose = poseOf(two, { ...at, plane, rotation: 0 });
+      expectClose(pose.toCanvas({ x, y }), a);
+    }
+  });
+
+  it("lets things on a floor rise straight up, and hang from a ceiling", () => {
+    for (const [by, y] of [
+      [one, 500],
+      [two, 500],
+      [one, 60],
+      [two, 60],
+    ] as const) {
+      const o = load({ plane: "floor", y }, by).objects[0];
+      const pose = poseOf(by, o);
+      const handle = depthHandle(shapeBounds(rect), pose, 50, 1)!;
+      const { line, back, at, to } = handle;
+      const up = y > 240 ? -1 : 1;
+      expect(line.dir.x).toBeCloseTo(0, 9);
+      expect(line.dir.y).toBeCloseTo(up, 9);
+      expect(to).toBeNull();
+      expect((at.y - back.y) * up).toBeCloseTo(24, 6);
+      expect(depthAt(line, offsetTo(line, back))).toBeCloseTo(50, 6);
+      expect(furthestOffset(line)).toBe(Infinity);
+      // from the corner nearest to the horizon
+      const corners = [0, 100].flatMap((x) =>
+        [0, 50].map((v) => pose.toCanvas({ x, y: v }).y * up),
+      );
+      expect(line.from.y * up).toBeCloseTo(Math.max(...corners), 6);
+    }
+  });
+
+  it("paints a grid of steps in the right order", () => {
+    // Going by depth alone, some faces that don't overlap close a ring here.
+    // What is seen at each spot was worked out by following the view line.
+    type Params = Record<string, number | boolean>;
+    const grid = (extruded: Params, step: Params, between: number) => [
+      mod("extrude", extruded),
+      mod("array", { count: 3, relativeY: 0, ...step }),
+      mod("array", { count: 2, relativeX: 0, relativeY: between }),
+    ];
+    const camera = { ...one, x: 400, distance: 600 };
+    const box = { kind: "rect", x: -50, y: -30, width: 100, height: 60 };
+    for (const { by, spot, seen, ...at } of [
+      {
+        by: two,
+        x: 277.6,
+        y: 374.2,
+        rotation: 281.2,
+        modifiers: grid(
+          { depth: 63.6 },
+          { relativeX: 1.279, offsetDepth: 35.75 },
+          1.615,
+        ),
+        spot: { x: 252.7, y: 313 },
+        seen: "flat",
+      },
+      {
+        by: camera,
+        x: 42.9,
+        y: 521.8,
+        rotation: 224.1,
+        scale: 0.607,
+        modifiers: grid(
+          { depth: 269.9, open: true },
+          { relativeX: 1.859, offsetDepth: 138.8 },
+          1.603,
+        ),
+        spot: { x: 41.9, y: 325.3 },
+        seen: "wall",
+      },
+    ]) {
+      const o = load({ ...at, plane: "floor", shape: box }, by).objects[0];
+      const covers = ([{ start, segments }]: Piece) => {
+        const corners = [start, ...segments.map((s) => s.to)];
+        return corners.reduce((is, a, i) => {
+          const b = corners[(i + 1) % corners.length];
+          if (a.y > spot.y === b.y > spot.y) return is;
+          const x = a.x + ((spot.y - a.y) / (b.y - a.y)) * (b.x - a.x);
+          return x > spot.x ? !is : is;
+        }, false);
+      };
+      const here = onCanvas(o, by).filter(covers);
+      expect(here.length).toBeGreaterThan(1);
+      expect(here[here.length - 1][0].side ? "wall" : "flat").toBe(seen);
+    }
+  });
+
+  it("shows the inside of an open box on the floor", () => {
+    const box = (depth: number, open: boolean) =>
+      onCanvas(
+        load({ plane: "floor", modifiers: [mod("extrude", { depth, open })] })
+          .objects[0],
+      );
+    const isSide = ([s]: Piece) => s.side !== undefined;
+    // the viewer's eyes are 160 above the floor
+    const count = (pieces: Geometry) => [
+      pieces.filter(isSide).length,
+      pieces.filter((p) => !isSide(p)).length,
+    ];
+    expect(count(box(80, false))).toEqual([2, 1]); // its top
+    expect(count(box(80, true))).toEqual([4, 1]); // its bottom
+    expect(count(box(300, false))).toEqual([2, 0]); // higher than the eyes
+    expect(count(box(300, true))).toEqual([4, 1]);
+    // the bottom is where it stands
+    const bottom = box(80, true).find((p) => !isSide(p))!;
+    const flat = onCanvas(load({ plane: "floor" }).objects[0])[0];
+    expect(pathData(bottom)).toBe(pathData(flat));
+    // all sides are darker than the top, but not the same
+    const lights = box(80, false)
+      .filter(isSide)
+      .map(([s]) => s.side!.light);
+    expect(Math.max(...lights)).toBeLessThan(0.5);
+    expect(Math.abs(lights[0] - lights[1])).toBeGreaterThan(0.3);
+  });
+
+  it("turns a drawing into a floor plan without changing its looks", () => {
+    const shape = {
+      kind: "spline",
+      points: [
+        { x: -90, y: 40, corner: true },
+        { x: 60, y: 50, corner: true },
+        { x: 110, y: -20, corner: true },
+        { x: -20, y: -45, corner: true },
+      ],
+      closed: true,
+      smoothness: 1,
+    };
+    const planes = (o: SceneObject, by: Perspective) =>
+      depthHandles(o, by).map((h) => h.plane);
+    for (const by of [one, two]) {
+      const o = load({ shape, plane: "page" }, by).objects[0];
+      expect(planes(o, by).at(-1)).toBe("floor");
+      const before = onCanvas(o, by);
+      moveToPlane(o, "floor", by);
+      const after = onCanvas(o, by);
+      before[0][0].segments.forEach(({ to }, i) =>
+        expectClose(after[0][0].segments[i].to, to),
+      );
+      expect(planes(o, by)).toEqual(["floor"]);
+      // one that crosses the horizon can't lie on a floor
+      const across = load({ shape, plane: "page", y: 250 }, by).objects[0];
+      expect(planes(across, by)).not.toContain("floor");
+      // straight below a vanishing point both ways are up: not on one corner
+      const line = polyline(
+        [
+          { x: -60, y: -40 },
+          { x: 60, y: 40 },
+        ],
+        false,
+      );
+      const below = {
+        shape: { kind: "path", pieces: [[line]] },
+        x: by === one ? 410 : -140,
+        y: 520,
+        plane: "page",
+      };
+      const steep = load(below, by).objects[0];
+      const places = placeDepthHandles(depthHandles(steep, by), steep, by, 1);
+      expect(places.length).toBe(by === one ? 2 : 3);
+      places.forEach((p, i) =>
+        places
+          .slice(i + 1)
+          .forEach((q) => expect(distance(p!.at, q!.at)).toBeGreaterThan(20)),
+      );
+      // other shapes are put on it where they are drawn
+      const box = load({ plane: "page" }, by).objects[0];
+      expect(planes(box, by)).not.toContain("floor");
+    }
+    // the wall sides stay what they are for when there are two points again
+    const kept = load({ plane: "left" }, one).objects[0];
+    expect(kept.plane).toBe("left");
+    expect(planes(kept, one)).toEqual(["page"]);
+    moveToPlane(kept, "page", one);
+    expect(kept.plane).toBe("left");
   });
 
   it("snaps to vertical and both vanishing points, not to horizontal", () => {

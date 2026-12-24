@@ -8,7 +8,10 @@ import {
   MIN_SPREAD,
   MIN_VIEW_DISTANCE,
   Plane,
+  canMoveTo,
   moveTo,
+  planeIn,
+  planesIn,
 } from "../core/perspective";
 import { SHAPE_LABELS, Shape } from "../core/shapes";
 import { useSelectedObject, useStore } from "../state/store";
@@ -418,20 +421,14 @@ function PerspectiveFields() {
       )}
       <p className="pt-2 text-xs leading-relaxed text-neutral-500">
         {enabled && points === 2
-          ? "Drag the blue points to move them: closer together gives a stronger perspective. New shapes stand on the side chosen under Draw on. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Pull a shape's blue handle to give it depth."
+          ? "Drag the blue points to move them: closer together gives a stronger perspective. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Pull a shape's blue handle to give it depth."
           : enabled
-            ? "Drag the blue point to move the vanishing point. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
+            ? "Drag the blue point to move the vanishing point. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
             : "Show a vanishing point to draw towards (H)."}
       </p>
     </Section>
   );
 }
-
-const PLANES: { value: Plane; label: string }[] = [
-  { value: "left", label: "Left side" },
-  { value: "right", label: "Right side" },
-  { value: "page", label: "Flat on the page" },
-];
 
 export function PropertiesPanel() {
   const object = useSelectedObject();
@@ -446,12 +443,24 @@ export function PropertiesPanel() {
   const { id, style } = object;
   const update = (key: string, recipe: (o: SceneObject) => void) =>
     useStore.getState().updateObject(id, recipe, `${id}:${key}`);
-  const place = (o: SceneObject, p: Vec) =>
-    void Object.assign(o, moveTo(perspective, o, p));
-  // with two vanishing points there is no depth straight into the page
-  const planes = goesDeep(object)
-    ? PLANES.filter((p) => p.value !== "page")
-    : PLANES;
+  const place = (o: SceneObject, p: Vec) => {
+    // a number that is still being typed can be past the horizon
+    if (canMoveTo(perspective, o, p))
+      Object.assign(o, moveTo(perspective, o, p));
+  };
+  const plane = planeIn(perspective, object.plane);
+  const planeLabels: Record<Plane, string> = {
+    left: "Left side",
+    right: "Right side",
+    floor: object.y < perspective.y ? "Ceiling" : "Floor",
+    page: perspective.points === 1 ? "Front" : "Flat on the page",
+  };
+  const planes = planesIn(perspective)
+    // with two vanishing points there is no depth straight into the page
+    .filter(
+      (p) => p !== "page" || perspective.points === 1 || !goesDeep(object),
+    )
+    .map((value) => ({ value, label: planeLabels[value] }));
 
   return (
     <>
@@ -474,19 +483,20 @@ export function PropertiesPanel() {
             update("rot", (o) => rotateAboutCenter(o, v, perspective))
           }
         />
-        {perspective.points === 2 && (
+        {(perspective.enabled ||
+          perspective.points === 2 ||
+          plane !== "page") && (
           <Select
-            label="Side"
-            value={object.plane}
+            label="Drawn on"
+            value={plane}
             options={planes}
             onChange={(v) =>
               update("plane", (o) => moveToPlane(o, v as Plane, perspective))
             }
           />
         )}
-        {/* further down a wall the same size looks smaller */}
-        {(object.scale !== 1 ||
-          (perspective.points === 2 && object.plane !== "page")) && (
+        {/* further down a wall or floor the same size looks smaller */}
+        {(object.scale !== 1 || plane !== "page") && (
           <NumberField
             label="Scale"
             value={object.scale}

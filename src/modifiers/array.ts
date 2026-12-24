@@ -107,7 +107,7 @@ export const array = defineModifier({
   ],
   depthHandle: {
     key: "offsetDepth",
-    title: "pull towards the vanishing point to space the copies in depth",
+    title: "to space the copies in depth",
     visible: (p) => p.count > 1,
     // it moves the second copy
     target: (p, input) =>

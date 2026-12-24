@@ -8,13 +8,13 @@ import { Mat, Vec, applyMat, distance, lerp } from "./vec";
  * - a Geometry is a list of pieces; modifiers that duplicate (mirror, array…)
  *   add pieces, so overlapping copies never cancel each other's fill
  */
-export type Segment =
-  | { type: "L"; to: Vec }
-  | { type: "C"; c1: Vec; c2: Vec; to: Vec };
+export type Segment<P extends Vec = Vec> =
+  | { type: "L"; to: P }
+  | { type: "C"; c1: P; c2: P; to: P };
 
-export interface Subpath {
-  start: Vec;
-  segments: Segment[];
+export interface Subpath<P extends Vec = Vec> {
+  start: P;
+  segments: Segment<P>[];
   closed: boolean;
   // These describe the whole piece, which takes them from its first subpath.
   /** Where the piece is in depth, when it isn't flat on the page. */
@@ -49,7 +49,7 @@ export interface SideShade {
   light: number;
 }
 
-export type Piece = Subpath[];
+export type Piece<P extends Vec = Vec> = Subpath<P>[];
 export type Geometry = Piece[];
 
 export interface BBox {
@@ -66,7 +66,10 @@ export const bboxCenter = (b: BBox): Vec => ({
   y: (b.minY + b.maxY) / 2,
 });
 
-export function mapSubpath(sub: Subpath, fn: (p: Vec) => Vec): Subpath {
+export function mapSubpath<P extends Vec>(
+  sub: Subpath,
+  fn: (p: Vec) => P,
+): Subpath<P> {
   return {
     ...sub,
     start: fn(sub.start),

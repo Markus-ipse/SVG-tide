@@ -15,7 +15,7 @@ import {
 import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
-import { Plane, drag, vanishingPoints } from "../core/perspective";
+import { Plane, planeIn, slide, vanishingPoints } from "../core/perspective";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
 import { extrude } from "../modifiers/extrude";
@@ -53,7 +53,7 @@ interface State {
   /** Index of the selected point of a selected path, for point editing. */
   selectedPoint: number | null;
   tool: Tool;
-  /** What new shapes are drawn on, in two-point perspective. */
+  /** What new shapes are drawn on in perspective (see `planeIn`). */
   drawPlane: Plane;
   view: View;
   viewport: { width: number; height: number };
@@ -106,7 +106,7 @@ interface State {
     param: string,
     depth: number,
     key?: string,
-    /** The wall to put it on if it is still flat on the page. */
+    /** The wall or floor to put it on if it is still flat on the page. */
     plane?: Plane,
   ): void;
   addEffect(objectId: string, type: string): void;
@@ -301,10 +301,9 @@ export const useStore = create<State>((set, get) => ({
     if (!source) return;
     const copy: SceneObject = {
       ...structuredClone(source),
-      ...drag(get().doc.perspective, source, source, {
-        x: source.x + 20,
-        y: source.y + 20,
-      }),
+      // along its plane, by its own measure: on the canvas the same step can be
+      // a long way near the horizon
+      ...slide(get().doc.perspective, source, { x: 20, y: 20 }),
       id: createId(),
       name: `${source.name} copy`,
     };
@@ -337,15 +336,21 @@ export const useStore = create<State>((set, get) => ({
     if (count === 2) get().fitView(true);
   },
 
-  setDrawPlane: (drawPlane) => set({ drawPlane }),
+  setDrawPlane(plane) {
+    // facing the viewer turns into a side when there are two points, as it does
+    // for objects; staying flat is only a choice there
+    const isFront = plane === "page" && get().doc.perspective.points === 1;
+    set({ drawPlane: isFront ? "right" : plane });
+  },
 
   setDepth(objectId, modifierId, param, depth, key, plane) {
     depth = Math.min(MAX_DEPTH, Math.max(-MAX_DEPTH, depth));
     get().updateObject(
       objectId,
       (o) => {
-        if (plane && depth > 0 && o.plane === "page")
-          moveToPlane(o, plane, get().doc.perspective);
+        const { perspective } = get().doc;
+        if (plane && depth > 0 && planeIn(perspective, o.plane) === "page")
+          moveToPlane(o, plane, perspective);
         const existing = o.modifiers.find((m) =>
           modifierId
             ? m.id === modifierId

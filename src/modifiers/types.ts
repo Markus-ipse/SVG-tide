@@ -36,10 +36,11 @@ export interface Gizmo<P> {
   guides?(params: P): { vertical: boolean; horizontal: boolean };
 }
 
-/** An on-canvas handle that is pulled towards the vanishing point. */
+/** An on-canvas handle that is pulled the way depth goes. */
 export interface DepthHandle<P> {
-  /** The number field it sets: a distance into the page. */
+  /** The number field it sets: a distance into the page, or up from a floor. */
   key: keyof P & string;
+  /** What to pull it for, as in "pull up for depth". */
   title: string;
   visible?(params: P): boolean;
   /**

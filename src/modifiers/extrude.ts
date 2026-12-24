@@ -4,7 +4,7 @@ import { MAX_DEPTH, defineModifier } from "./types";
 export const extrude = defineModifier({
   type: "extrude",
   label: "Extrude",
-  description: "Give the shape depth towards the vanishing point",
+  description: "Give the shape depth, or height when it is on the floor",
   defaults: () => ({ depth: 100, shade: 0.25, open: false }),
   // the sides themselves are made when the finished stack is drawn
   // (core/project.ts), so they fit wherever later modifiers put the shape
@@ -31,7 +31,7 @@ export const extrude = defineModifier({
   ],
   depthHandle: {
     key: "depth",
-    title: "pull towards the vanishing point for depth",
+    title: "for depth",
     target: (_params, input) => input.slice(0, 1),
   },
 });

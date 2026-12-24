@@ -13,8 +13,16 @@ import {
   pointCount,
   splitCubic,
 } from "./geometry";
-import { NEAREST, Scene, depthScale } from "./perspective";
-import { mapProjective } from "./projective";
+import { NEAREST, Scene, View, depthScale } from "./perspective";
+import {
+  Lifted,
+  lift,
+  mapProjective,
+  roomFor,
+  seePiece,
+  weightOf,
+} from "./projective";
+import { remember } from "./remember";
 import {
   Vec,
   applyMat,
@@ -137,16 +145,6 @@ interface Chord {
   segment: number;
   t0: number;
   t1: number;
-}
-
-/** `fn`, remembering the result for each object it was called with. */
-function remember<K extends object, V>(fn: (key: K) => V): (key: K) => V {
-  const known = new WeakMap<K, V>();
-  return (key) => {
-    let value = known.get(key);
-    if (value === undefined) known.set(key, (value = fn(key)));
-    return value;
-  };
 }
 
 /**
@@ -357,12 +355,12 @@ function joinSpans(spans: Span[], closed: boolean): Wall[] {
 }
 
 /** The wall between a stretch of outline at one depth and at another. */
-function wallPiece(
+function wallPiece<P extends Vec>(
   wall: Wall,
-  front: (p: Vec) => Vec,
-  back: (p: Vec) => Vec,
+  front: (p: Vec) => P,
+  back: (p: Vec) => P,
   side: SideShade,
-): Piece {
+): Piece<P> {
   const { spans, closed } = wall;
   const end = spans[spans.length - 1].seg.to;
   const near = mapSubpath(
@@ -396,9 +394,6 @@ function wallPiece(
   ];
 }
 
-/** Light from the upper left of the page: tops are bright, undersides dark. */
-const LIGHT: Vec = unit({ x: -1, y: -2 });
-
 /** How much the side of a wall that is in view faces the light, -1 to 1. */
 function wallLight(wall: Wall, scene: Scene): number {
   if (wall.closed) return 0;
@@ -406,8 +401,8 @@ function wallLight(wall: Wall, scene: Scene): number {
   const along = sub(spans[spans.length - 1].seg.to, spans[0].from);
   const side = spans[0].outward * spans[0].facing;
   const normal = unit({ x: along.y * side, y: -along.x * side });
-  const onPage = applyMat(rotation(scene.rotation), normal);
-  return dot(onPage, LIGHT);
+  const upright = applyMat(rotation(scene.rotation), normal);
+  return dot(upright, scene.light) + scene.light.base;
 }
 
 /**
@@ -485,9 +480,19 @@ function reach(p: Profile, angle: number): number {
   return Math.abs(slope) < 1e-9 ? Math.hypot(a.x, a.y) : cross(a, step) / slope;
 }
 
-/** Something to paint: a side wall, or a front or back lying flat at one depth. */
+/**
+ * Something to paint: a side wall, or a front or back lying flat at one depth.
+ *
+ * Its heights are measured from the viewer, along the depth of the object. All
+ * are above 0 when the depth goes away from the viewer. Below 0 the viewer
+ * looks the other way, like down on what is lower than their eyes when the
+ * depth goes up from a floor.
+ */
 interface Face {
   piece: Piece;
+  from: number;
+  to: number;
+  /** The same as distances: the nearest and furthest it gets. */
   near: number;
   far: number;
   wall: boolean;
@@ -499,6 +504,18 @@ interface Face {
   inner: number;
   /** Order in the geometry, which decides between faces at the same depth. */
   index: number;
+}
+
+type Direction = 1 | -1;
+
+/**
+ * How much smaller the part of a face in one direction looks than at distance
+ * `view`, at its far and near end; null when none of it is in that direction.
+ */
+function scalesIn({ from, to }: Face, direction: Direction, view: number) {
+  const [lo, hi] = direction > 0 ? [from, to] : [-to, -from];
+  if (hi <= 0) return null;
+  return { inner: view / hi, outer: lo > 0 ? view / lo : Infinity };
 }
 
 /**
@@ -520,78 +537,100 @@ function crossings(face: Face, angle: number): number[] {
 const LOOKS = [0.5, 0.25, 0.75, 0.05, 0.95, 0.38, 0.62, 0.15, 0.85];
 
 /** Below 0 if wall `a` is behind wall `b` where both are in view. */
-function compareWalls(a: Face, b: Face, viewDistance: number): number {
+function compareWalls(a: Face, b: Face, view: number): number {
   const [p] = a.profiles();
   const [q] = b.profiles();
   const shared = sharedAngles(p, q);
   if (!shared) return 0;
-  for (const t of LOOKS) {
-    const angle = shared.lo + (shared.hi - shared.lo) * t;
-    const ra = reach(p, angle - shared.shift);
-    const rb = reach(q, angle);
-    const lo = Math.max(
-      ra * depthScale(a.far, viewDistance),
-      rb * depthScale(b.far, viewDistance),
-    );
-    const hi = Math.min(
-      ra * depthScale(a.near, viewDistance),
-      rb * depthScale(b.near, viewDistance),
-    );
-    if (hi - lo < 1e-6) continue;
-    // The view line through a point drifts away from the vanishing point as it
-    // goes deeper, so it meets the wall closest to the vanishing point first.
-    return Math.abs(ra - rb) > 1e-6 ? rb - ra : b.near - a.near;
+  for (const direction of [1, -1] as const) {
+    const sa = scalesIn(a, direction, view);
+    const sb = scalesIn(b, direction, view);
+    if (!sa || !sb) continue;
+    for (const t of LOOKS) {
+      const angle = shared.lo + (shared.hi - shared.lo) * t;
+      const ra = reach(p, angle - shared.shift);
+      const rb = reach(q, angle);
+      const lo = Math.max(ra * sa.inner, rb * sb.inner);
+      const hi = Math.min(ra * sa.outer, rb * sb.outer);
+      // (not `<`, for a wall edge-on whose reach is 0 × infinity)
+      if (!(hi - lo >= 1e-6)) continue;
+      // The view line through a point drifts away from the vanishing point as
+      // it goes deeper, so it meets the wall closest to the vanishing point
+      // first.
+      return Math.abs(ra - rb) > 1e-6 ? rb - ra : b.near - a.near;
+    }
   }
   return 0;
+}
+
+/**
+ * Where a wall and a flat face overlap: ranges of distances to the vanishing
+ * point, with the distance at which the wall is as deep as the face.
+ */
+function sharedRanges(wall: Face, flat: Face, view: number) {
+  const ranges: { lo: number; hi: number; level: number }[] = [];
+  const scales = scalesIn(wall, flat.to > 0 ? 1 : -1, view);
+  if (!scales) return ranges;
+  const [p] = wall.profiles();
+  const k = view / flat.near;
+  for (const t of LOOKS) {
+    const angle = p.from + (p.to - p.from) * t;
+    const r = reach(p, angle);
+    const hits = crossings(flat, angle);
+    for (let i = 0; i + 1 < hits.length; i += 2) {
+      const lo = Math.max(hits[i] * k, r * scales.inner);
+      const hi = Math.min(hits[i + 1] * k, r * scales.outer);
+      if (hi - lo > 1e-6) ranges.push({ lo, hi, level: r * k });
+    }
+  }
+  return ranges;
 }
 
 /**
  * Below 0 if more of a wall that runs past a flat face's depth is behind the
  * face than in front of it, 0 if they don't overlap.
  */
-function compareWallToFlat(wall: Face, flat: Face, viewDistance: number) {
-  const [p] = wall.profiles();
-  const k = depthScale(flat.near, viewDistance);
-  const inner = depthScale(wall.far, viewDistance);
-  const outer = depthScale(wall.near, viewDistance);
-  let inFront = 0;
-  for (const t of LOOKS) {
-    const angle = p.from + (p.to - p.from) * t;
-    const r = reach(p, angle);
-    const hits = crossings(flat, angle);
-    for (let i = 0; i + 1 < hits.length; i += 2) {
-      const lo = Math.max(hits[i] * k, r * inner);
-      const hi = Math.min(hits[i + 1] * k, r * outer);
-      // the wall is at the face's depth at r * k, and deeper further in
-      if (hi - lo > 1e-6) inFront += (lo + hi) / 2 < r * k ? lo - hi : hi - lo;
-    }
-  }
-  return inFront;
-}
+const compareWallToFlat = (wall: Face, flat: Face, view: number) =>
+  // the wall is deeper than the face further in
+  sharedRanges(wall, flat, view).reduce(
+    (sum, { lo, hi, level }) =>
+      sum + ((lo + hi) / 2 < level ? lo - hi : hi - lo),
+    0,
+  );
 
 /**
  * The painting order of two faces whose boxes overlap: below 0 if `a` is behind
  * `b`, above 0 if it is in front, 0 if neither hides the other. An order made
  * up for faces that don't overlap could contradict the real ones.
  */
-function compareFaces(a: Face, b: Face, viewDistance: number): number {
+function compareFaces(a: Face, b: Face, view: number): number {
+  // nothing is both above and below the viewer's eyes
+  if ((a.from >= 0 && b.to <= 0) || (b.from >= 0 && a.to <= 0)) return 0;
   if (!a.wall && !b.wall) return b.near - a.near || a.index - b.index;
   if (a.wall && b.wall) {
     if (a.near >= b.far) return -1;
     if (b.near >= a.far) return 1;
-    return compareWalls(a, b, viewDistance);
+    return compareWalls(a, b, view);
   }
-  if (!a.wall) return -compareFaces(b, a, viewDistance);
+  if (!a.wall) return -compareFaces(b, a, view);
   if (a.near >= b.near) return -1;
   if (a.far <= b.near) return 1;
-  return compareWallToFlat(a, b, viewDistance);
+  return compareWallToFlat(a, b, view);
+}
+
+/** Whether one of them hides some of the other, as far as a few looks can tell. */
+function overlaps(a: Face, b: Face, view: number): boolean {
+  if (a.wall && b.wall) return compareWalls(a, b, view) !== 0;
+  if (!a.wall && !b.wall) return true;
+  const [wall, flat] = a.wall ? [a, b] : [b, a];
+  return sharedRanges(wall, flat, view).length > 0;
 }
 
 /**
  * For each face, the ones that have to be painted before it. Null when there
  * are too many overlaps to go through.
  */
-function findHidden(faces: Face[], viewDistance: number) {
+function findHidden(faces: Face[], view: number) {
   const hidden = new Map<Face, Face[]>(faces.map((f) => [f, []]));
   let looks = 0;
   let compared = 0;
@@ -604,7 +643,7 @@ function findHidden(faces: Face[], viewDistance: number) {
     for (const b of open) {
       if (b.box.maxY <= a.box.minY || b.box.minY >= a.box.maxY) continue;
       if (++compared > MAX_COMPARED) return null;
-      const order = compareFaces(a, b, viewDistance);
+      const order = compareFaces(a, b, view);
       if (order < 0) hidden.get(b)!.push(a);
       else if (order > 0) hidden.get(a)!.push(b);
     }
@@ -613,12 +652,15 @@ function findHidden(faces: Face[], viewDistance: number) {
   return hidden;
 }
 
-/** Put faces that share a range of depth in order, starting from a rough one. */
-function sortGroup(rough: Face[], viewDistance: number): Face[] {
-  const hidden = rough.length > 1 && findHidden(rough, viewDistance);
-  if (!hidden) return rough;
+/**
+ * Each face after the ones it hides, otherwise in the order they had. `isRing`
+ * when that can't be done, because some faces hide each other all the way round.
+ */
+function putInOrder(rough: Face[], hidden: Map<Face, Face[]>) {
   const out: Face[] = [];
+  const placed = new Set<Face>();
   const seen = new Set<Face>();
+  let isRing = false;
   for (const first of rough) {
     // everything behind a face goes first; a list instead of recursion, because
     // the chain of faces behind each other can be long
@@ -627,18 +669,37 @@ function sortGroup(rough: Face[], viewDistance: number): Face[] {
     while (waiting.length > 0) {
       const top = waiting[waiting.length - 1];
       const face = hidden.get(top.face)![top.next++];
-      if (!face) out.push(waiting.pop()!.face);
-      else if (!seen.has(face)) {
+      if (!face) {
+        out.push(top.face);
+        placed.add(top.face);
+        waiting.pop();
+      } else if (!seen.has(face)) {
         seen.add(face);
         waiting.push({ face, next: 0 });
-      }
+      } else if (!placed.has(face)) isRing = true;
     }
   }
-  return out;
+  return { out, isRing };
+}
+
+/** Put faces that share a range of depth in order, starting from a rough one. */
+function sortGroup(rough: Face[], view: number): Face[] {
+  const hidden = rough.length > 1 && findHidden(rough, view);
+  if (!hidden) return rough;
+  const { out, isRing } = putInOrder(rough, hidden);
+  if (!isRing) return out;
+  // Faces at different depths are ordered without looking if they overlap, and
+  // the ones that don't can contradict the others.
+  for (const [face, behind] of hidden)
+    hidden.set(
+      face,
+      behind.filter((b) => overlaps(face, b, view)),
+    );
+  return putInOrder(rough, hidden).out;
 }
 
 /** Back to front. */
-function paintOrder(faces: Face[], viewDistance: number): Piece[] {
+function paintOrder(faces: Face[], view: number): Piece[] {
   const nearestFirst = [...faces].sort(
     (a, b) =>
       a.near - b.near ||
@@ -656,7 +717,7 @@ function paintOrder(faces: Face[], viewDistance: number): Piece[] {
   }
   return groups
     .reverse()
-    .flatMap((group) => sortGroup(group.reverse(), viewDistance))
+    .flatMap((group) => sortGroup(group.reverse(), view))
     .map((face) => face.piece);
 }
 
@@ -693,50 +754,78 @@ function roughBox(piece: Piece): BBox {
   return box;
 }
 
-/**
- * The geometry as seen in perspective: pieces shrink towards the vanishing
- * point the deeper they are, extruded ones get their visible sides, and all of
- * it is put in painting order. Then it is turned the way the object's plane is
- * turned. Geometry without depth that faces the viewer is returned unchanged.
- */
-export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
-  // Seen straight on first, whichever way its plane is turned: that is the same
-  // view from the same spot, and only what is in front of what matters here.
-  const { view, scale } = scene;
-  const facing = hasDepth(geometry) ? projectFacing(geometry, scene) : geometry;
-  return view ? mapProjective(facing, view, scale) : facing;
+/** Where a point of an object's plane is at a depth, before it is seen. */
+function liftTo({ flat, depth: step }: View, p: Vec, depth: number): Lifted {
+  const { x, y, w } = lift(flat, p);
+  return {
+    x: x + depth * step.x,
+    y: y + depth * step.y,
+    w: w + depth * step.w,
+  };
 }
 
-/** What the viewer sees of the pieces, on a page parallel to them. */
-function projectFacing(geometry: Geometry, scene: Scene): Geometry {
-  const { vanishing, distance: view, fromBehind } = scene;
-  const to = (depth: number) => (p: Vec) =>
-    lerp(vanishing, p, depthScale(depth, view));
+/**
+ * The geometry as seen in perspective: pieces shrink the deeper they are,
+ * extruded ones get their visible sides, and all of it is put in painting
+ * order. Geometry without depth that faces the viewer is returned unchanged.
+ */
+export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
+  const { vanishing, distance: viewer, view, scale } = scene;
+  if (!hasDepth(geometry))
+    return view ? mapProjective(geometry, view.flat, scale) : geometry;
+  const room = roomFor(geometry);
+  /**
+   * A piece as it is drawn, made by `build` from what moves its points to a
+   * depth. Facing the viewer everything just gets smaller towards the vanishing
+   * point; otherwise the points only fall in place once the piece is complete.
+   */
+  const draw = (
+    near: number,
+    build: <P extends Vec>(to: (depth: number) => (p: Vec) => P) => Piece<P>,
+  ): Piece | null => {
+    let seen: Piece | null;
+    let strokeScale: number;
+    if (view) {
+      const to = (depth: number) => (p: Vec) => liftTo(view, p, depth);
+      seen = seePiece(build(to), room);
+      // the outlines of the sides are as thick as the one of the front
+      strokeScale = scale / weightOf(build(() => to(near)));
+    } else {
+      seen = build(
+        (depth) => (p) => lerp(vanishing, p, depthScale(depth, viewer)),
+      );
+      strokeScale = depthScale(near, viewer);
+    }
+    return seen && seen.map((s) => ({ ...s, strokeScale }));
+  };
 
   const faces: Face[] = [];
+  const distanceTo = Math.abs(viewer);
   // sides are added from the nearest shape on, for as long as there is room
   let morePieces = MAX_PIECES - geometry.length;
   let morePoints = MAX_POINTS - pointCount(geometry);
   const nearestFirst = geometry
     .map((piece, index) => {
-      const depth = { ...ON_PAGE, ...piece[0]?.depth };
-      if (!fromBehind) return { ...depth, piece, index };
-      // depth comes towards the viewer here, and stops before it gets there:
-      // this is past a vanishing point, where nobody draws on purpose, but an
-      // object shouldn't disappear when the point is dragged across it
-      const upTo = (d: number) => Math.max(-d, NEAREST * view);
-      const [near, far] = [upTo(depth.far), upTo(depth.near)];
-      return { ...depth, piece, index, near, far };
+      const { near, far, shade, open } = { ...ON_PAGE, ...piece[0]?.depth };
+      const from = near + viewer;
+      const to = far + viewer;
+      return {
+        piece,
+        index,
+        shade,
+        open,
+        from,
+        to,
+        near: from > 0 ? from : Math.max(0, -to),
+        far: Math.max(Math.abs(from), Math.abs(to)),
+      };
     })
-    // the rest is beside or behind the viewer, so out of sight
-    .filter(({ near }) => near >= NEAREST * view)
+    // facing the viewer, the rest is beside or behind them, so out of sight
+    .filter(({ from }) => view || from >= (1 + NEAREST) * viewer)
     .sort((a, b) => a.near - b.near);
 
   for (const item of nearestFirst) {
-    const { piece, index, near, far, shade = 0, open = false } = item;
-    const strokeScale = depthScale(near, view);
-    const drawn = (p: Piece): Piece => p.map((s) => ({ ...s, strokeScale }));
-
+    const { piece, index, from, to, near, far, shade = 0, open = false } = item;
     const measure = remember((wall: Wall) => profile(wall, vanishing));
     const outlines = remember((of: Piece) =>
       stretches(of).map((outline, i) =>
@@ -752,7 +841,7 @@ function projectFacing(geometry: Geometry, scene: Scene): Geometry {
     const sides: Face[] = [];
     // the sides have about as many points as the front, or more
     const mayFit =
-      far > near && morePieces > 0 && pointCount([piece]) <= morePoints;
+      to > from && morePieces > 0 && pointCount([piece]) <= morePoints;
     if (mayFit) {
       outlines(piece).forEach((walls, i) => {
         for (const wall of walls) {
@@ -760,15 +849,20 @@ function projectFacing(geometry: Geometry, scene: Scene): Geometry {
           // line is a thin sheet, seen from either side
           if (piece[i].closed && !open && wall.spans[0].facing < 0) continue;
           const side = { amount: shade, light: wallLight(wall, scene) };
-          const drawnWall = drawn(wallPiece(wall, to(near), to(far), side));
+          const drawn = draw(from - viewer, (at) =>
+            wallPiece(wall, at(from - viewer), at(to - viewer), side),
+          );
+          if (!drawn) continue;
           sides.push({
-            piece: drawnWall,
+            piece: drawn,
+            from,
+            to,
             near,
             far,
             wall: true,
             profiles: () => [measure(wall)],
-            box: roughBox(drawnWall),
-            inner: measure(wall).nearest * depthScale(far, view),
+            box: roughBox(drawn),
+            inner: (measure(wall).nearest * distanceTo) / far,
             index,
           });
         }
@@ -779,15 +873,28 @@ function projectFacing(geometry: Geometry, scene: Scene): Geometry {
     const solid = mayFit && morePieces >= 0 && morePoints >= 0;
     if (solid) for (const face of sides) faces.push(face);
 
-    // the front, or the back wall when the front is open
-    const at = solid && open ? far : near;
-    const front = drawn(
-      piece.map((s) => ({ ...mapSubpath(s, to(at)), depth: undefined })),
+    // the front, or the back when the front is open; seen from the other side
+    // they trade places
+    const isOpen = solid && open;
+    const isBetween = from <= 0 && to >= 0;
+    // it goes past the viewer's eyes, who sees nothing but its sides
+    if (isBetween && solid && !isOpen) continue;
+    const at = from > 0 === isOpen && !isBetween ? to : from;
+    // seen exactly edge-on
+    if (at === 0) continue;
+    const front = draw(at - viewer, (place) =>
+      piece.map((s) => ({
+        ...mapSubpath(s, place(at - viewer)),
+        depth: undefined,
+      })),
     );
+    if (!front) continue;
     faces.push({
       piece: front,
-      near: at,
-      far: at,
+      from: at,
+      to: at,
+      near: Math.abs(at),
+      far: Math.abs(at),
       wall: false,
       profiles: () => around(piece),
       box: roughBox(front),
@@ -795,5 +902,5 @@ function projectFacing(geometry: Geometry, scene: Scene): Geometry {
       index,
     });
   }
-  return paintOrder(faces, view);
+  return paintOrder(faces, distanceTo);
 }
