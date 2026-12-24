@@ -11,7 +11,8 @@ import { useRef } from "react";
 import { emptyDoc, parseDoc } from "../core/document";
 import { exportSvg } from "../core/evaluate";
 import { useStore } from "../state/store";
-import { IconButton } from "./fields";
+import { Plane } from "../core/perspective";
+import { Choice, IconButton } from "./fields";
 import { PERSPECTIVE_ICON } from "./icons";
 
 function download(name: string, text: string, type: string) {
@@ -23,13 +24,28 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const PLANES: { value: Plane; label: string; title: string }[] = [
+  {
+    value: "left",
+    label: "Left side",
+    title: "New shapes stand on a wall that runs to the left vanishing point",
+  },
+  {
+    value: "right",
+    label: "Right side",
+    title: "New shapes stand on a wall that runs to the right vanishing point",
+  },
+  { value: "page", label: "Flat", title: "New shapes lie flat on the page" },
+];
+
 const Divider = () => <span className="mx-1 h-5 w-px bg-neutral-700" />;
 
 export function TopBar() {
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
   const zoom = useStore((s) => s.view.zoom);
-  const perspective = useStore((s) => s.doc.perspective.enabled);
+  const { enabled, points } = useStore((s) => s.doc.perspective);
+  const drawPlane = useStore((s) => s.drawPlane);
   const fileInput = useRef<HTMLInputElement>(null);
   const store = useStore.getState;
 
@@ -85,11 +101,35 @@ export function TopBar() {
       <Divider />
       <IconButton
         title="Perspective guides (H)"
-        active={perspective}
+        active={enabled}
         onClick={() => store().togglePerspective()}
       >
         {PERSPECTIVE_ICON}
       </IconButton>
+      {enabled && (
+        <Choice
+          label="Vanishing points"
+          value={points}
+          options={[
+            { value: 1, label: "1 point", title: "One vanishing point" },
+            { value: 2, label: "2 points", title: "Two vanishing points" },
+          ]}
+          onChange={(v) => store().setVanishingPoints(v)}
+        />
+      )}
+      {enabled && points === 2 && (
+        <>
+          <span className="ml-2 whitespace-nowrap text-xs text-neutral-400">
+            Draw on
+          </span>
+          <Choice<Plane>
+            label="Draw on"
+            value={drawPlane}
+            options={PLANES}
+            onChange={(v) => store().setDrawPlane(v)}
+          />
+        </>
+      )}
 
       <span className="flex-1" />
 

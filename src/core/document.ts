@@ -2,14 +2,34 @@ import { Field, ParamValue, Params } from "../modifiers/types";
 import { getModifier } from "../modifiers";
 import { getEffect } from "../effects";
 import { isHexColor } from "../effects/types";
-import { Piece, PieceDepth, Segment, Subpath, pointCount } from "./geometry";
+import {
+  Piece,
+  PieceDepth,
+  Segment,
+  Subpath,
+  bounds,
+  pointCount,
+} from "./geometry";
 import { DEFAULT_FONT, isFontId } from "./fonts";
 import {
+  MAX_SCALE,
   MAX_VIEW_DISTANCE,
+  MIN_SCALE,
+  MIN_SPREAD,
   MIN_VIEW_DISTANCE,
   Perspective,
+  Placement,
+  Plane,
   defaultPerspective,
+  isOnPlane,
+  poseOf,
 } from "./perspective";
+import {
+  Projective,
+  composeProjective,
+  invertProjective,
+  mapProjective,
+} from "./projective";
 import { createId } from "./random";
 import { MAX_TEXT_LENGTH } from "./text";
 import { MAX_SPLINE_POINTS, MIN_SPLINE_POINTS, SplinePoint } from "./spline";
@@ -35,15 +55,11 @@ export interface ModifierInstance {
 /** An effect in an object's effect list: same fields as a modifier instance. */
 export type EffectInstance = ModifierInstance;
 
-export interface SceneObject {
+/** Something drawn. Its origin is at `x`/`y`, and it turns around it. */
+export interface SceneObject extends Placement {
   id: string;
   name: string;
   visible: boolean;
-  /** Position of the object's origin on the canvas. */
-  x: number;
-  y: number;
-  /** Degrees, clockwise, around the origin. */
-  rotation: number;
   shape: Shape;
   style: Style;
   /** Evaluated top to bottom, exactly like Blender's modifier stack. */
@@ -301,8 +317,12 @@ function parsePerspective(
 ): Perspective {
   const base = defaultPerspective(width, height);
   if (!isRecord(v)) return base;
+  const left = finite(v.left, base.left);
   return {
     enabled: v.enabled === true,
+    points: v.points === 2 ? 2 : 1,
+    left,
+    right: Math.max(finite(v.right, base.right), left + MIN_SPREAD),
     x: finite(v.x, base.x),
     y: finite(v.y, base.y),
     distance: finite(
@@ -312,6 +332,75 @@ function parsePerspective(
       MAX_VIEW_DISTANCE,
     ),
   };
+}
+
+/** Whether an object has depth, or copies further into the page. */
+export const goesDeep = ({
+  shape,
+  modifiers,
+}: Pick<SceneObject, "shape" | "modifiers">): boolean =>
+  modifiers.some((m) => {
+    const key = m.enabled && getModifier(m.type)?.depthHandle?.key;
+    return key && m.params[key] !== 0;
+  }) ||
+  (shape.kind === "path" && shape.pieces.some((piece) => piece[0]?.depth));
+
+/** Objects that can't stay flat on the page: with two vanishing points depth needs a wall. */
+export const withoutWall = (doc: Doc): SceneObject[] =>
+  doc.perspective.points === 2
+    ? doc.objects.filter((o) => o.plane === "page" && goesDeep(o))
+    : [];
+
+/** Put those on a wall. Changes `doc`. */
+export function putOnWalls(doc: Doc) {
+  for (const o of withoutWall(doc)) moveToPlane(o, "right", doc.perspective);
+}
+
+const AS_IS: Projective = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+/** Whether a shape is drawn point by point, so that it can look like anything. */
+export const isDrawn = ({ kind }: Shape) =>
+  kind === "spline" || kind === "path";
+
+/**
+ * Move an object between the page and a wall. A rectangle or a text turns with
+ * it, but a drawing keeps its looks: on the page it was drawn in perspective by
+ * hand. A smooth curve only roughly, as just its points are moved. Changes `o`.
+ */
+export function moveToPlane(
+  o: Pick<SceneObject, "shape" | keyof Placement>,
+  plane: Plane,
+  perspective: Perspective,
+) {
+  if (plane === o.plane) return;
+  const { shape } = o;
+  const from = poseOf(perspective, o);
+  const isTurn = o.plane !== "page" && plane !== "page";
+  o.plane = plane;
+  if (isTurn || !isDrawn(shape)) return;
+  const to = poseOf(perspective, o);
+  const fits = (p: Vec) => isOnPlane(perspective, o, from.toCanvas(p));
+  if (shape.kind === "spline") {
+    if (!shape.points.every(fits)) return;
+    for (const p of shape.points)
+      Object.assign(p, to.toLocal(from.toCanvas(p)));
+  } else if (shape.kind === "path") {
+    const { minX, minY, maxX, maxY } = bounds(shape.pieces);
+    const corners = [minX, maxX].flatMap((x) =>
+      [minY, maxY].map((y) => ({ x, y })),
+    );
+    if (!corners.every(fits)) return;
+    const seen = from.scene.view ?? AS_IS;
+    const back = invertProjective(to.scene.view ?? AS_IS);
+    shape.pieces = mapProjective(
+      shape.pieces,
+      composeProjective(back, seen),
+      1,
+    ).map((piece) =>
+      // thickness follows from where it is
+      piece.map((s) => ({ ...s, strokeScale: undefined })),
+    );
+  }
 }
 
 /**
@@ -343,6 +432,8 @@ export function parseDoc(value: unknown): Doc | null {
       x: finite(raw.x, 0),
       y: finite(raw.y, 0),
       rotation: finite(raw.rotation, 0),
+      plane: raw.plane === "left" || raw.plane === "right" ? raw.plane : "page",
+      scale: finite(raw.scale, 1, MIN_SCALE, MAX_SCALE),
       shape,
       style: {
         fill: color(style.fill, DEFAULT_STYLE.fill),
@@ -363,11 +454,13 @@ export function parseDoc(value: unknown): Doc | null {
   }
   const width = Math.round(finite(value.width, 800, 1, 10000));
   const height = Math.round(finite(value.height, 600, 1, 10000));
-  return {
+  const doc: Doc = {
     width,
     height,
     background: color(value.background, "#ffffff"),
     perspective: parsePerspective(value.perspective, width, height),
     objects,
   };
+  putOnWalls(doc);
+  return doc;
 }

@@ -11,10 +11,7 @@ import { FilterPrimitive, FilterSpec } from "../effects";
 import { DEFAULT_STYLE, SceneObject, TEXT_STYLE } from "../core/document";
 import {
   evaluateStack,
-  objectCenter,
   objectFilter,
-  objectMatrix,
-  objectScene,
   objectTransformAttr,
   piecePaint,
   rotateAboutCenter,
@@ -22,13 +19,22 @@ import {
 import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
 import {
   GuideLine,
+  MIN_SPREAD,
   Perspective,
+  Placement,
+  Plane,
+  Pose,
   SnapOptions,
+  VanishingPoint,
   depthForScale,
-  depthHandle,
-  depthScale,
+  drag as dragObject,
+  planePoint,
+  poseOf,
   scaleAlong,
+  sceneFor,
+  slide,
   snapToPerspective,
+  vanishingPoints,
 } from "../core/perspective";
 import { hasDepth, projectGeometry } from "../core/project";
 import { createId } from "../core/random";
@@ -40,12 +46,25 @@ import {
   splineSubpath,
 } from "../core/spline";
 import { newText } from "../core/text";
-import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
+import {
+  Vec,
+  applyMat,
+  distance,
+  rotation as rotate,
+  scale,
+  sub,
+  toDegrees,
+  toRadians,
+} from "../core/vec";
 import { getModifier } from "../modifiers";
 import { Tool, useStore } from "../state/store";
 import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
 import { SelectionOverlay } from "./SelectionOverlay";
-import { DepthHandleInfo, depthHandles } from "./depthHandles";
+import {
+  DepthHandleInfo,
+  depthHandles,
+  placeDepthHandle,
+} from "./depthHandles";
 import { focusTextField } from "./focus";
 
 type Drag =
@@ -56,7 +75,13 @@ type Drag =
       viewX: number;
       viewY: number;
     }
-  | { kind: "move"; id: string; key: string; start: Vec; x: number; y: number }
+  | {
+      kind: "move";
+      id: string;
+      key: string;
+      from: Placement;
+      start: Vec;
+    }
   | {
       kind: "resize";
       id: string;
@@ -65,7 +90,7 @@ type Drag =
       hy: number;
       shape: Shape;
       box: BBox;
-      toLocal: Mat;
+      toLocal: Pose["toLocal"];
       /** Edge position minus pointer at the start, so the edge doesn't jump to the pointer. */
       grab: Vec;
     }
@@ -73,21 +98,28 @@ type Drag =
       kind: "rotate";
       id: string;
       key: string;
+      from: Placement;
+      /** The centre it turns around, and angles, are on the object's plane. */
       center: Vec;
       startAngle: number;
-      rotation: number;
     }
-  | { kind: "gizmo"; id: string; modifierId: string; key: string; toLocal: Mat }
-  | { kind: "point"; id: string; index: number; key: string; toLocal: Mat }
-  | { kind: "vanishing"; key: string; start: Vec; x: number; y: number }
+  | {
+      kind: "gizmo";
+      id: string;
+      modifierId: string;
+      key: string;
+      toLocal: Pose["toLocal"];
+    }
+  | { kind: "point"; id: string; index: number; key: string; pose: Pose }
+  | { kind: "vanishing"; key: string; start: Vec; point: VanishingPoint }
   | {
       kind: "depth";
       id: string;
       key: string;
       handle: DepthHandleInfo;
-      corner: Vec;
-      vanishing: Vec;
-      toLocal: Mat;
+      from: Vec;
+      to: Vec;
+      rate: number;
       /** Depth scale at the start, and where on that scale the pointer grabbed. */
       start: number;
       grab: number;
@@ -97,6 +129,7 @@ type Drag =
       id: string;
       key: string;
       tool: Tool;
+      plane: Plane;
       start: Vec;
       screen: Vec;
     };
@@ -181,6 +214,30 @@ function draggedShape(tool: Tool, a: Vec, b: Vec, constrain: boolean) {
   return { x, y, shape };
 }
 
+/** The same on a plane of the perspective: `b` is where the pointer is on the canvas. */
+function shapeOnPlane(
+  perspective: Perspective,
+  tool: Tool,
+  plane: Plane,
+  a: Vec,
+  b: Vec,
+  constrain: boolean,
+) {
+  const start = { ...a, plane, scale: 1 };
+  const corner = snap(planePoint(perspective, start, b));
+  const { x, y, shape } = draggedShape(tool, { x: 0, y: 0 }, corner, constrain);
+  return { ...slide(perspective, start, { x, y }), shape };
+}
+
+/** What a new shape is drawn on. Lines and paths are drawn on the page, along the guides. */
+const planeFor = (tool: Tool, perspective: Perspective, chosen: Plane) =>
+  perspective.enabled &&
+  perspective.points === 2 &&
+  tool !== "line" &&
+  !isPointTool(tool)
+    ? chosen
+    : "page";
+
 const TOOL_NAMES: Partial<Record<Tool, string>> = {
   rect: "Rectangle",
   ellipse: "Ellipse",
@@ -231,16 +288,21 @@ const ObjectView = memo(function ObjectView({
   zoom: number;
   perspective: Perspective;
 }) {
-  const { x, y, rotation, style } = object;
+  const { x, y, rotation, plane, scale, style } = object;
   const flat = useMemo(
     () => evaluateStack(object.shape, object.modifiers),
     [object.shape, object.modifiers],
   );
-  // only shapes with depth look different when they or the vanishing point move
+  // shapes flat on the page look the same wherever they or the vanishing
+  // points are
   const deep = useMemo(() => hasDepth(flat), [flat]);
+  const isTurned = perspective.points === 2 && plane !== "page";
   const scene = useMemo(
-    () => (deep ? objectScene({ x, y, rotation }, perspective) : null),
-    [deep, x, y, rotation, perspective],
+    () =>
+      deep || isTurned || scale !== 1
+        ? sceneFor(perspective, { x, y, rotation, plane, scale })
+        : null,
+    [deep, isTurned, x, y, rotation, plane, scale, perspective],
   );
   const geometry = useMemo(
     () => (scene ? projectGeometry(flat, scene) : flat),
@@ -417,6 +479,8 @@ export function Canvas() {
       x: cx,
       y: cy,
       rotation: 0,
+      plane: "page",
+      scale: 1,
       // Pen draws corners, Curve smooth points; both stay editable
       shape: {
         kind: "spline",
@@ -465,8 +529,10 @@ export function Canvas() {
       object.id
     )
       return;
-    const local = applyMat(invert(objectMatrix(object)), toCanvas(e));
-    const span = nearestSpan(object.shape, local, 12 / store.view.zoom);
+    const pose = poseOf(store.doc.perspective, object);
+    const local = pose.toLocal(toCanvas(e));
+    const reach = 12 / store.view.zoom / pose.scaleAt(local);
+    const span = nearestSpan(object.shape, local, reach);
     if (!span) return;
     store.updateObject(object.id, (o) => {
       if (o.shape.kind === "spline")
@@ -566,6 +632,8 @@ export function Canvas() {
         x: point.x,
         y: point.y,
         rotation: 0,
+        plane: planeFor("text", store.doc.perspective, store.drawPlane),
+        scale: 1,
         shape: newText(),
         style: { ...TEXT_STYLE },
         modifiers: [],
@@ -580,13 +648,16 @@ export function Canvas() {
       const id = createId();
       const key = nextKey();
       const name = TOOL_NAMES[store.tool]!;
+      const { perspective } = store.doc;
+      const plane = planeFor(store.tool, perspective, store.drawPlane);
       store.addObject(
         {
           id,
           name: nextName(name),
           visible: true,
           rotation: 0,
-          ...draggedShape(store.tool, point, point, false),
+          plane,
+          ...shapeOnPlane(perspective, store.tool, plane, point, point, false),
           style:
             store.tool === "line"
               ? { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 }
@@ -601,15 +672,25 @@ export function Canvas() {
         id,
         key,
         tool: store.tool,
+        plane,
         start: point,
         screen: { x: e.clientX, y: e.clientY },
       };
       return;
     }
 
-    if (target.closest("[data-vanishing]")) {
-      const { x, y } = store.doc.perspective;
-      drag.current = { kind: "vanishing", key: nextKey(), start: point, x, y };
+    const { perspective } = store.doc;
+    const end = target.closest<SVGElement>("[data-vanishing]");
+    const vanishing = vanishingPoints(perspective).find(
+      (p) => p.id === end?.dataset.vanishing,
+    );
+    if (vanishing) {
+      drag.current = {
+        kind: "vanishing",
+        key: nextKey(),
+        start: point,
+        point: vanishing,
+      };
       return;
     }
 
@@ -626,7 +707,7 @@ export function Canvas() {
         id: current.id,
         index,
         key: nextKey(),
-        toLocal: invert(objectMatrix(current)),
+        pose: poseOf(perspective, current),
       };
       return;
     }
@@ -636,45 +717,45 @@ export function Canvas() {
         id: current.id,
         modifierId: gizmo.dataset.gizmo!,
         key: nextKey(),
-        toLocal: invert(objectMatrix(current)),
+        toLocal: poseOf(perspective, current).toLocal,
       };
       return;
     }
     if (current && handle?.dataset.depth) {
-      const { perspective } = store.doc;
-      const info = depthHandles(current, perspective.enabled)[
+      const info = depthHandles(current, perspective)[
         Number(handle.dataset.depth)
       ];
-      if (!info) return;
-      const { vanishing, distance } = objectScene(current, perspective);
-      const k = depthScale(info.value, distance);
       const px = 1 / store.view.zoom;
-      const at = depthHandle(info.box, vanishing, k, px, info.rank);
+      const at = info && placeDepthHandle(info, current, perspective, px);
       if (!at) return;
-      const toLocal = invert(objectMatrix(current));
-      const pointer = applyMat(toLocal, point);
+      const { from, back, to, rate } = at;
       drag.current = {
         kind: "depth",
         id: current.id,
         key: nextKey(),
         handle: info,
-        corner: at.corner,
-        vanishing,
-        toLocal,
-        start: k,
-        grab: scaleAlong(at.corner, vanishing, pointer),
+        from,
+        to,
+        rate,
+        start: scaleAlong(from, to, back),
+        grab: scaleAlong(from, to, point),
       };
       return;
     }
     if (current && handle?.dataset.handle === "rotate") {
-      const center = objectCenter(current);
+      const { minX, minY, maxX, maxY } = shapeBounds(current.shape);
+      const center = applyMat(
+        rotate(toRadians(current.rotation)),
+        scale({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }, current.scale),
+      );
+      const grabbed = sub(planePoint(perspective, current, point), center);
       drag.current = {
         kind: "rotate",
         id: current.id,
         key: nextKey(),
+        from: current,
         center,
-        startAngle: Math.atan2(point.y - center.y, point.x - center.x),
-        rotation: current.rotation,
+        startAngle: Math.atan2(grabbed.y, grabbed.x),
       };
       return;
     }
@@ -688,8 +769,8 @@ export function Canvas() {
           const size = axis === 0 ? box.maxX - box.minX : box.maxY - box.minY;
           return size > 1e-6 ? h : 0;
         });
-      const toLocal = invert(objectMatrix(current));
-      const start = applyMat(toLocal, point);
+      const { toLocal } = poseOf(perspective, current);
+      const start = toLocal(point);
       drag.current = {
         kind: "resize",
         id: current.id,
@@ -717,9 +798,8 @@ export function Canvas() {
         kind: "move",
         id: object.id,
         key: nextKey(),
+        from: object,
         start: point,
-        x: object.x,
-        y: object.y,
       };
     } else {
       store.select(null);
@@ -742,24 +822,22 @@ export function Canvas() {
         });
         break;
       case "move": {
-        let dx = point.x - d.start.x;
-        let dy = point.y - d.start.y;
-        if (e.shiftKey) {
-          if (Math.abs(dx) > Math.abs(dy)) dy = 0;
-          else dx = 0;
-        }
-        store.updateObject(
-          d.id,
-          (o) => {
-            o.x = Math.round(d.x + dx);
-            o.y = Math.round(d.y + dy);
-          },
-          d.key,
+        // on a wall this slides it along the wall, so it gets smaller further off
+        const { perspective } = store.doc;
+        const next = dragObject(
+          perspective,
+          d.from,
+          d.start,
+          point,
+          e.shiftKey,
         );
+        if (perspective.points === 1 || d.from.plane === "page")
+          Object.assign(next, snap(next));
+        store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
       }
       case "resize": {
-        const raw = applyMat(d.toLocal, point);
+        const raw = d.toLocal(point);
         const local = snap({ x: raw.x + d.grab.x, y: raw.y + d.grab.y });
         const box = { ...d.box };
         if (d.hx < 0) box.minX = Math.min(local.x, box.maxX - 1);
@@ -792,36 +870,43 @@ export function Canvas() {
           if (Math.abs(dx) > Math.abs(dy)) dy = 0;
           else dx = 0;
         }
-        store.change((doc) => {
-          doc.perspective.x = Math.round(d.x + dx);
-          doc.perspective.y = Math.round(d.y + dy);
+        const { x, y } = snap({ x: d.point.x + dx, y: d.point.y + dy });
+        store.change(({ perspective: p }) => {
+          p.y = y;
+          if (d.point.id === "one") p.x = x;
+          else if (d.point.id === "left")
+            p.left = Math.min(x, p.right - MIN_SPREAD);
+          else p.right = Math.max(x, p.left + MIN_SPREAD);
         }, d.key);
         break;
       }
       case "depth": {
-        const pointer = applyMat(d.toLocal, point);
         const k = Math.min(
           // copies towards the viewer (typed in the panel) soon pass the viewer
           // and vanish, so the handle never moves them further that way
           Math.max(1, d.start),
           Math.max(
             MIN_DEPTH_SCALE,
-            d.start + scaleAlong(d.corner, d.vanishing, pointer) - d.grab,
+            d.start + scaleAlong(d.from, d.to, point) - d.grab,
           ),
         );
-        const { modifierId, key } = d.handle;
-        const depth = Math.round(
-          depthForScale(k, store.doc.perspective.distance),
-        );
-        store.setDepth(d.id, modifierId, key, depth, d.key);
+        const { modifierId, key, plane } = d.handle;
+        const depth = Math.round(depthForScale(k, 1 / d.rate));
+        store.setDepth(d.id, modifierId, key, depth, d.key, plane);
         break;
       }
       case "rotate": {
-        const angle = Math.atan2(point.y - d.center.y, point.x - d.center.x);
-        let degrees = d.rotation + toDegrees(angle - d.startAngle);
+        const { perspective } = store.doc;
+        const at = sub(planePoint(perspective, d.from, point), d.center);
+        const angle = Math.atan2(at.y, at.x);
+        let degrees = d.from.rotation + toDegrees(angle - d.startAngle);
         if (e.shiftKey) degrees = Math.round(degrees / 15) * 15;
         degrees = Math.round(((degrees % 360) + 360) % 360);
-        store.updateObject(d.id, (o) => rotateAboutCenter(o, degrees), d.key);
+        store.updateObject(
+          d.id,
+          (o) => rotateAboutCenter(o, degrees, perspective),
+          d.key,
+        );
         break;
       }
       case "point": {
@@ -832,11 +917,11 @@ export function Canvas() {
         const n = points.length;
         const from = [d.index - 1, d.index + 1]
           .filter((i) => closed || (i >= 0 && i < n))
-          .map((i) => applyMat(objectMatrix(object), points[(i + n) % n]));
+          .map((i) => d.pose.toCanvas(points[(i + n) % n]));
         const onGuide = aim(e, point, from);
         const local = onGuide
-          ? applyMat(d.toLocal, onGuide)
-          : snap(applyMat(d.toLocal, point));
+          ? d.pose.toLocal(onGuide)
+          : snap(d.pose.toLocal(point));
         store.updateObject(
           d.id,
           (o) => {
@@ -849,7 +934,7 @@ export function Canvas() {
         break;
       }
       case "gizmo": {
-        const local = applyMat(d.toLocal, point);
+        const local = d.toLocal(point);
         store.updateItem(
           "modifiers",
           d.id,
@@ -865,7 +950,8 @@ export function Canvas() {
       }
       case "create": {
         // in perspective, Shift locks a line to the guides instead of 45° steps
-        const guided = d.tool === "line" && store.doc.perspective.enabled;
+        const { perspective } = store.doc;
+        const guided = d.tool === "line" && perspective.enabled;
         const next = guided
           ? draggedShape(
               d.tool,
@@ -873,7 +959,14 @@ export function Canvas() {
               aim(e, point, [d.start]) ?? snap(point),
               false,
             )
-          : draggedShape(d.tool, d.start, snap(point), e.shiftKey);
+          : shapeOnPlane(
+              perspective,
+              d.tool,
+              d.plane,
+              d.start,
+              snap(point),
+              e.shiftKey,
+            );
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
       }
@@ -894,19 +987,15 @@ export function Canvas() {
       !size || (size.maxX - size.minX < 1 && size.maxY - size.minY < 1);
     if (empty || distance(d.screen, { x: e.clientX, y: e.clientY }) < 4) {
       // a plain click: drop a default-sized shape centred on the cursor
-      const a = {
-        x: d.start.x - 50,
-        y: d.start.y - (d.tool === "line" ? 0 : 50),
-      };
-      const b = {
-        x: d.start.x + 50,
-        y: d.start.y + (d.tool === "line" ? 0 : 50),
-      };
-      store.updateObject(
-        d.id,
-        (o) => void Object.assign(o, draggedShape(d.tool, a, b, false)),
-        d.key,
+      const h = d.tool === "line" ? 0 : 50;
+      const { shape } = draggedShape(
+        d.tool,
+        { x: -50, y: -h },
+        { x: 50, y: h },
+        false,
       );
+      const next = { ...d.start, scale: 1, shape };
+      store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
     }
     store.setTool("select");
   };

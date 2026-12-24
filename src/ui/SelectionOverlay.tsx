@@ -1,14 +1,15 @@
 import { useMemo } from "react";
 import { SceneObject } from "../core/document";
-import { objectScene, objectTransformAttr } from "../core/evaluate";
-import { pathData } from "../core/geometry";
-import { depthHandle, depthScale } from "../core/perspective";
-import { hasDepth, projectGeometry } from "../core/project";
+import { objectTransformAttr } from "../core/evaluate";
+import { bboxCenter, pathData, polyline } from "../core/geometry";
+import { poseOf } from "../core/perspective";
+import { projectGeometry } from "../core/project";
 import { shapeBounds, shapeToGeometry } from "../core/shapes";
 import { getModifier } from "../modifiers";
+import { Vec, add, distance, scale as times, sub } from "../core/vec";
 import { useStore } from "../state/store";
 import { PERSPECTIVE } from "./PerspectiveGuides";
-import { depthHandles } from "./depthHandles";
+import { depthHandles, placeDepthHandle } from "./depthHandles";
 
 const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
@@ -38,10 +39,19 @@ export function SelectionOverlay({
 }) {
   const px = 1 / zoom;
   const selectedPoint = useStore((s) => s.selectedPoint);
+  const perspective = useStore((s) => s.doc.perspective);
+  const { shape, modifiers, x, y, rotation, plane, scale } = object;
+  const pose = useMemo(
+    () => poseOf(perspective, { x, y, rotation, plane, scale }),
+    [x, y, rotation, plane, scale, perspective],
+  );
+  const at = pose.toDrawn;
   const shapeBox = shapeBounds(object.shape);
+  /** A screen pixel in local units, around the middle of the shape. */
+  const unit = px / pose.scaleAt(bboxCenter(shapeBox));
   // a path's points sit on its bounding box, so push the resize box out a
   // little to keep its handles clear of the point handles
-  const pad = object.shape.kind === "spline" ? 12 * px : 0;
+  const pad = object.shape.kind === "spline" ? 12 * unit : 0;
   const box = {
     minX: shapeBox.minX - pad,
     minY: shapeBox.minY - pad,
@@ -50,131 +60,149 @@ export function SelectionOverlay({
   };
   const midX = (box.minX + box.maxX) / 2;
   const midY = (box.minY + box.maxY) / 2;
-  const perspective = useStore((s) => s.doc.perspective);
-  const { shape, modifiers, x, y, rotation } = object;
-  const scene = useMemo(
-    () => objectScene({ x, y, rotation }, perspective),
-    [x, y, rotation, perspective],
-  );
   const handles = useMemo(
-    () => depthHandles({ shape, modifiers }, perspective.enabled),
-    [shape, modifiers, perspective.enabled],
+    () => depthHandles({ shape, modifiers, plane }, perspective),
+    [shape, modifiers, plane, perspective],
   );
   const flat = useMemo(() => shapeToGeometry(shape), [shape]);
-  const deep = hasDepth(flat) ? scene : null;
   const outline = useMemo(
-    () => (deep ? projectGeometry(flat, deep) : flat).map(pathData).join(""),
-    [flat, deep],
+    () => projectGeometry(flat, pose.scene).map(pathData).join(""),
+    [flat, pose],
+  );
+  const transform = objectTransformAttr(object);
+  /** A straight line, as seen on the object's plane. */
+  const line = (points: Vec[], closed = false) =>
+    projectGeometry([[polyline(points, closed)]], pose.scene)
+      .map(pathData)
+      .join("");
+  const top = at({ x: midX, y: box.minY });
+  const above = sub(at({ x: midX, y: box.minY - 22 * unit }), top);
+  const rotateAt = add(
+    top,
+    times(above, (22 * px) / (Math.hypot(above.x, above.y) || 1)),
   );
 
   return (
-    <g transform={objectTransformAttr(object)}>
-      <path
-        d={outline}
-        fill="none"
-        stroke={ACCENT}
-        strokeWidth={1.5 * px}
-        pointerEvents="none"
-      />
-      <rect
-        x={box.minX}
-        y={box.minY}
-        width={box.maxX - box.minX}
-        height={box.maxY - box.minY}
-        fill="none"
-        stroke={ACCENT}
-        strokeOpacity={0.6}
-        strokeWidth={px}
-        strokeDasharray={`${4 * px} ${3 * px}`}
-        pointerEvents="none"
-      />
+    <>
+      <g transform={transform}>
+        <path
+          d={outline}
+          fill="none"
+          stroke={ACCENT}
+          strokeWidth={1.5 * px}
+          pointerEvents="none"
+        />
+        <path
+          d={line(
+            [
+              { x: box.minX, y: box.minY },
+              { x: box.maxX, y: box.minY },
+              { x: box.maxX, y: box.maxY },
+              { x: box.minX, y: box.maxY },
+            ],
+            true,
+          )}
+          fill="none"
+          stroke={ACCENT}
+          strokeOpacity={0.6}
+          strokeWidth={px}
+          strokeDasharray={`${4 * px} ${3 * px}`}
+          pointerEvents="none"
+        />
 
-      {/* rotate handle */}
-      <line
-        x1={midX}
-        y1={box.minY}
-        x2={midX}
-        y2={box.minY - 22 * px}
-        stroke={ACCENT}
-        strokeWidth={px}
-        pointerEvents="none"
-      />
-      <circle
-        data-handle="rotate"
-        cx={midX}
-        cy={box.minY - 22 * px}
-        r={4.5 * px}
-        fill="#fff"
-        stroke={ACCENT}
-        strokeWidth={1.5 * px}
-        style={{ cursor: "grab" }}
-      />
-
-      {HANDLES.map(([hx, hy, cursor]) => (
-        <rect
-          key={`${hx},${hy}`}
-          data-handle={`${hx},${hy}`}
-          x={midX + (hx * (box.maxX - box.minX)) / 2 - 4 * px}
-          y={midY + (hy * (box.maxY - box.minY)) / 2 - 4 * px}
-          width={8 * px}
-          height={8 * px}
+        {/* rotate handle */}
+        <line
+          x1={top.x}
+          y1={top.y}
+          x2={rotateAt.x}
+          y2={rotateAt.y}
+          stroke={ACCENT}
+          strokeWidth={px}
+          pointerEvents="none"
+        />
+        <circle
+          data-handle="rotate"
+          cx={rotateAt.x}
+          cy={rotateAt.y}
+          r={4.5 * px}
           fill="#fff"
           stroke={ACCENT}
           strokeWidth={1.5 * px}
-          style={{ cursor }}
+          style={{ cursor: "grab" }}
         />
-      ))}
 
-      {/* path points: diamonds are corners, circles smooth points */}
-      {object.shape.kind === "spline" &&
-        object.shape.points.map((p, i) => {
-          const selected = i === selectedPoint;
-          const r = (selected ? 5 : 4) * px;
-          const common = {
-            fill: selected ? ACCENT : "#fff",
-            stroke: ACCENT,
-            strokeWidth: 1.5 * px,
-          };
+        {HANDLES.map(([hx, hy, cursor]) => {
+          const p = at({
+            x: midX + (hx * (box.maxX - box.minX)) / 2,
+            y: midY + (hy * (box.maxY - box.minY)) / 2,
+          });
           return (
-            <g key={i} data-point={i} style={{ cursor: "move" }}>
-              <title>
-                Drag to move · double-click for a{" "}
-                {p.corner ? "smooth point" : "corner"} · Delete removes it
-              </title>
-              <circle cx={p.x} cy={p.y} r={9 * px} fill="transparent" />
-              {p.corner ? (
-                <rect
-                  x={p.x - r}
-                  y={p.y - r}
-                  width={2 * r}
-                  height={2 * r}
-                  transform={`rotate(45 ${p.x} ${p.y})`}
-                  {...common}
-                />
-              ) : (
-                <circle cx={p.x} cy={p.y} r={r} {...common} />
-              )}
-            </g>
+            <rect
+              key={`${hx},${hy}`}
+              data-handle={`${hx},${hy}`}
+              x={p.x - 4 * px}
+              y={p.y - 4 * px}
+              width={8 * px}
+              height={8 * px}
+              fill="#fff"
+              stroke={ACCENT}
+              strokeWidth={1.5 * px}
+              style={{ cursor }}
+            />
           );
         })}
 
+        {/* path points: diamonds are corners, circles smooth points */}
+        {object.shape.kind === "spline" &&
+          object.shape.points.map(({ corner, ...local }, i) => {
+            const p = at(local);
+            const selected = i === selectedPoint;
+            const r = (selected ? 5 : 4) * px;
+            const common = {
+              fill: selected ? ACCENT : "#fff",
+              stroke: ACCENT,
+              strokeWidth: 1.5 * px,
+            };
+            return (
+              <g key={i} data-point={i} style={{ cursor: "move" }}>
+                <title>
+                  Drag to move · double-click for a{" "}
+                  {corner ? "smooth point" : "corner"} · Delete removes it
+                </title>
+                <circle cx={p.x} cy={p.y} r={9 * px} fill="transparent" />
+                {corner ? (
+                  <rect
+                    x={p.x - r}
+                    y={p.y - r}
+                    width={2 * r}
+                    height={2 * r}
+                    transform={`rotate(45 ${p.x} ${p.y})`}
+                    {...common}
+                  />
+                ) : (
+                  <circle cx={p.x} cy={p.y} r={r} {...common} />
+                )}
+              </g>
+            );
+          })}
+      </g>
+
       {handles.map((handle, i) => {
-        const k = depthScale(handle.value, scene.distance);
-        const { vanishing } = scene;
-        const depth = depthHandle(handle.box, vanishing, k, px, handle.rank);
+        const depth = placeDepthHandle(handle, object, perspective, px);
         if (!depth) return null;
-        const { corner, back, at } = depth;
+        const { back, at, to } = depth;
         // the line starts where the handle can't go beyond: at the corner, or
         // further out when it has been pulled towards the viewer
-        const from = k > 1 ? back : corner;
+        const isNearer = distance(back, to) > distance(depth.from, to);
+        const from = isNearer ? back : depth.from;
         const r = 5.5 * px;
         return (
-          <g key={handle.modifierId ?? "new"}>
+          <g key={`${handle.modifierId ?? "new"} ${handle.plane}`}>
             <line
               x1={from.x}
               y1={from.y}
-              x2={vanishing.x}
-              y2={vanishing.y}
+              x2={to.x}
+              y2={to.y}
               stroke={PERSPECTIVE}
               strokeWidth={1.25 * px}
               strokeDasharray={`${5 * px} ${4 * px}`}
@@ -199,48 +227,63 @@ export function SelectionOverlay({
         );
       })}
 
-      {/* modifier gizmos, on top so they stay reachable */}
-      {object.modifiers.map((m) => {
-        const gizmo = m.enabled ? getModifier(m.type)?.gizmo : undefined;
-        if (!gizmo) return null;
-        const p = gizmo.point(m.params);
-        const guides = gizmo.guides?.(m.params);
-        // A single axis line can be grabbed anywhere along it, so park its
-        // handle just outside the bounding box, clear of the resize handles.
-        const h = { ...p };
-        if (guides?.vertical && !guides.horizontal) h.y = box.maxY + 26 * px;
-        if (guides?.horizontal && !guides.vertical) h.x = box.maxX + 26 * px;
-        return (
-          <g key={m.id}>
-            <g
-              stroke={GIZMO}
-              strokeWidth={px}
-              strokeDasharray={`${6 * px} ${4 * px}`}
-              pointerEvents="none"
-            >
-              {guides?.vertical && (
-                <line x1={p.x} y1={-FAR} x2={p.x} y2={FAR} />
-              )}
-              {guides?.horizontal && (
-                <line x1={-FAR} y1={p.y} x2={FAR} y2={p.y} />
-              )}
-            </g>
-            <g data-gizmo={m.id} style={{ cursor: "move" }}>
-              <title>{`${m.name}: drag to move`}</title>
-              <circle cx={h.x} cy={h.y} r={10 * px} fill="transparent" />
-              <circle
-                cx={h.x}
-                cy={h.y}
-                r={5 * px}
-                fill="#fff"
+      <g transform={transform}>
+        {/* modifier gizmos, on top so they stay reachable */}
+        {object.modifiers.map((m) => {
+          const gizmo = m.enabled ? getModifier(m.type)?.gizmo : undefined;
+          if (!gizmo) return null;
+          const p = gizmo.point(m.params);
+          const guides = gizmo.guides?.(m.params);
+          // A single axis line can be grabbed anywhere along it, so park its
+          // handle just outside the bounding box, clear of the resize handles.
+          const spot = { ...p };
+          if (guides?.vertical && !guides.horizontal)
+            spot.y = box.maxY + 26 * unit;
+          if (guides?.horizontal && !guides.vertical)
+            spot.x = box.maxX + 26 * unit;
+          const h = at(spot);
+          return (
+            <g key={m.id}>
+              <g
                 stroke={GIZMO}
-                strokeWidth={2 * px}
-              />
-              <circle cx={h.x} cy={h.y} r={1.5 * px} fill={GIZMO} />
+                strokeWidth={px}
+                strokeDasharray={`${6 * px} ${4 * px}`}
+                pointerEvents="none"
+              >
+                {guides?.vertical && (
+                  <path
+                    d={line([
+                      { x: p.x, y: -FAR },
+                      { x: p.x, y: FAR },
+                    ])}
+                  />
+                )}
+                {guides?.horizontal && (
+                  <path
+                    d={line([
+                      { x: -FAR, y: p.y },
+                      { x: FAR, y: p.y },
+                    ])}
+                  />
+                )}
+              </g>
+              <g data-gizmo={m.id} style={{ cursor: "move" }}>
+                <title>{`${m.name}: drag to move`}</title>
+                <circle cx={h.x} cy={h.y} r={10 * px} fill="transparent" />
+                <circle
+                  cx={h.x}
+                  cy={h.y}
+                  r={5 * px}
+                  fill="#fff"
+                  stroke={GIZMO}
+                  strokeWidth={2 * px}
+                />
+                <circle cx={h.x} cy={h.y} r={1.5 * px} fill={GIZMO} />
+              </g>
             </g>
-          </g>
-        );
-      })}
-    </g>
+          );
+        })}
+      </g>
+    </>
   );
 }

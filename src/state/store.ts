@@ -7,11 +7,15 @@ import {
   ModifierInstance,
   SceneObject,
   emptyDoc,
+  moveToPlane,
   parseDoc,
+  putOnWalls,
+  withoutWall,
 } from "../core/document";
 import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
+import { Plane, drag, vanishingPoints } from "../core/perspective";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
 import { extrude } from "../modifiers/extrude";
@@ -49,6 +53,8 @@ interface State {
   /** Index of the selected point of a selected path, for point editing. */
   selectedPoint: number | null;
   tool: Tool;
+  /** What new shapes are drawn on, in two-point perspective. */
+  drawPlane: Plane;
   view: View;
   viewport: { width: number; height: number };
   past: Doc[];
@@ -71,7 +77,8 @@ interface State {
   setView(view: View): void;
   setViewport(width: number, height: number): void;
   zoomBy(factor: number): void;
-  fitView(): void;
+  /** Show the whole artboard, and optionally the vanishing points too. */
+  fitView(withPoints?: boolean): void;
 
   updateObject(
     id: string,
@@ -85,6 +92,8 @@ interface State {
 
   /** Show or hide the perspective guides, and snapping with them. */
   togglePerspective(): void;
+  setVanishingPoints(count: 1 | 2): void;
+  setDrawPlane(plane: Plane): void;
 
   addModifier(objectId: string, type: string): void;
   /**
@@ -97,6 +106,8 @@ interface State {
     param: string,
     depth: number,
     key?: string,
+    /** The wall to put it on if it is still flat on the page. */
+    plane?: Plane,
   ): void;
   addEffect(objectId: string, type: string): void;
   /** Edit one modifier or effect; `list` says which list it is in. */
@@ -151,6 +162,7 @@ export const useStore = create<State>((set, get) => ({
   selectedId: null,
   selectedPoint: null,
   tool: "select",
+  drawPlane: "right",
   view: { x: -40, y: -40, zoom: 1 },
   viewport: { width: 0, height: 0 },
   past: [],
@@ -160,8 +172,9 @@ export const useStore = create<State>((set, get) => ({
 
   change(recipe, key) {
     set((s) => {
-      const doc = produce(s.doc, recipe);
+      let doc = produce(s.doc, recipe);
       if (doc === s.doc) return s;
+      if (withoutWall(doc).length > 0) doc = produce(doc, putOnWalls);
       const now = Date.now();
       const merge =
         key !== undefined &&
@@ -238,21 +251,26 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  fitView() {
+  fitView(withPoints = false) {
     const { doc, viewport } = get();
     if (!viewport.width || !viewport.height) return;
     const margin = 48;
+    const shown = withPoints ? vanishingPoints(doc.perspective) : [];
+    const minX = Math.min(0, ...shown.map((p) => p.x));
+    const maxX = Math.max(doc.width, ...shown.map((p) => p.x));
+    const minY = Math.min(0, ...shown.map((p) => p.y));
+    const maxY = Math.max(doc.height, ...shown.map((p) => p.y));
     const zoom = Math.min(
-      (viewport.width - margin * 2) / doc.width,
-      (viewport.height - margin * 2) / doc.height,
+      (viewport.width - margin * 2) / (maxX - minX),
+      (viewport.height - margin * 2) / (maxY - minY),
       4,
     );
     const z = Math.max(zoom, 0.05);
     set({
       view: {
         zoom: z,
-        x: doc.width / 2 - viewport.width / 2 / z,
-        y: doc.height / 2 - viewport.height / 2 / z,
+        x: (minX + maxX) / 2 - viewport.width / 2 / z,
+        y: (minY + maxY) / 2 - viewport.height / 2 / z,
       },
     });
   },
@@ -283,10 +301,12 @@ export const useStore = create<State>((set, get) => ({
     if (!source) return;
     const copy: SceneObject = {
       ...structuredClone(source),
+      ...drag(get().doc.perspective, source, source, {
+        x: source.x + 20,
+        y: source.y + 20,
+      }),
       id: createId(),
       name: `${source.name} copy`,
-      x: source.x + 20,
-      y: source.y + 20,
     };
     copy.modifiers.forEach((m) => (m.id = createId()));
     copy.effects.forEach((e) => (e.id = createId()));
@@ -306,11 +326,26 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  setDepth(objectId, modifierId, param, depth, key) {
+  setVanishingPoints(count) {
+    if (get().doc.perspective.points === count) return;
+    get().change((doc) => {
+      doc.perspective.points = count;
+      // these faced the viewer and now all turn the same way, drawings included
+      for (const o of withoutWall(doc)) o.plane = "right";
+    });
+    // both points are usually outside the artboard; show where they are
+    if (count === 2) get().fitView(true);
+  },
+
+  setDrawPlane: (drawPlane) => set({ drawPlane }),
+
+  setDepth(objectId, modifierId, param, depth, key, plane) {
     depth = Math.min(MAX_DEPTH, Math.max(-MAX_DEPTH, depth));
     get().updateObject(
       objectId,
       (o) => {
+        if (plane && depth > 0 && o.plane === "page")
+          moveToPlane(o, plane, get().doc.perspective);
         const existing = o.modifiers.find((m) =>
           modifierId
             ? m.id === modifierId

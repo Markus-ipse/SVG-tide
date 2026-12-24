@@ -3,19 +3,11 @@ import { shadeColor } from "./color";
 import { Doc, ModifierInstance, SceneObject, Style } from "./document";
 import { buildFilter, filterMarkup, FilterSpec } from "../effects/filter";
 import { Geometry, Piece, bboxCenter, bounds, pathData } from "./geometry";
-import { Perspective, Scene, sceneFor } from "./perspective";
+import { Perspective, sceneFor, slide } from "./perspective";
 import { projectGeometry } from "./project";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
-import {
-  Mat,
-  Vec,
-  applyMat,
-  compose,
-  rotation,
-  toRadians,
-  translation,
-} from "./vec";
+import { applyMat, rotation, scale, sub, toRadians } from "./vec";
 
 interface ActiveModifier {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,22 +64,11 @@ export function evaluateStack(
   return geometry;
 }
 
-/** Local → canvas transform of an object. */
-export const objectMatrix = (
-  o: Pick<SceneObject, "x" | "y" | "rotation">,
-): Mat => compose(translation(o.x, o.y), rotation(toRadians(o.rotation)));
-
-/** The document's perspective in the object's local space. */
-export const objectScene = (
-  o: Pick<SceneObject, "x" | "y" | "rotation">,
-  perspective: Perspective,
-): Scene => sceneFor(perspective, objectMatrix(o), toRadians(o.rotation));
-
 /** The evaluated stack as the viewer sees it, in the object's local space. */
 export const drawnGeometry = (o: SceneObject, perspective: Perspective) =>
   projectGeometry(
     evaluateStack(o.shape, o.modifiers),
-    objectScene(o, perspective),
+    sceneFor(perspective, o),
   );
 
 /**
@@ -114,18 +95,18 @@ export function piecePaint(
   return paint;
 }
 
-/** Canvas position of the centre of the object's base shape. */
-export const objectCenter = (o: SceneObject): Vec =>
-  applyMat(objectMatrix(o), bboxCenter(shapeBounds(o.shape)));
-
 /** Change rotation while keeping the base shape's centre where it is. */
-export function rotateAboutCenter(o: SceneObject, degrees: number) {
-  const local = bboxCenter(shapeBounds(o.shape));
-  const world = applyMat(objectMatrix(o), local);
-  const spun = applyMat(rotation(toRadians(degrees)), local);
+export function rotateAboutCenter(
+  o: SceneObject,
+  degrees: number,
+  perspective: Perspective,
+) {
+  const centre = bboxCenter(shapeBounds(o.shape));
+  const turned = (angle: number) =>
+    applyMat(rotation(toRadians(angle)), scale(centre, o.scale));
+  const by = sub(turned(o.rotation), turned(degrees));
+  Object.assign(o, slide(perspective, o, by));
   o.rotation = degrees;
-  o.x = world.x - spun.x;
-  o.y = world.y - spun.y;
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;

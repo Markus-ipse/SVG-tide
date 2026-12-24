@@ -39,6 +39,8 @@ function object(
     x,
     y,
     rotation: 0,
+    plane: "page",
+    scale: 1,
     shape,
     style,
     modifiers: stack,

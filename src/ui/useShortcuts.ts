@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { nudge } from "../core/perspective";
 import { removePoint } from "../core/spline";
 import { useStore } from "../state/store";
 import { TOOLS } from "./tools";
@@ -70,10 +71,11 @@ export function useShortcuts() {
         const dy = key === "arrowup" ? -step : key === "arrowdown" ? step : 0;
         s.updateObject(
           s.selectedId,
-          (o) => {
-            o.x += dx;
-            o.y += dy;
-          },
+          (o) =>
+            void Object.assign(
+              o,
+              nudge(s.doc.perspective, o, { x: dx, y: dy }),
+            ),
           `${s.selectedId}:nudge`,
         );
         return;

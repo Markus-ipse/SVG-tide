@@ -14,6 +14,7 @@ import {
   splitCubic,
 } from "./geometry";
 import { NEAREST, Scene, depthScale } from "./perspective";
+import { mapProjective } from "./projective";
 import {
   Vec,
   applyMat,
@@ -695,11 +696,20 @@ function roughBox(piece: Piece): BBox {
 /**
  * The geometry as seen in perspective: pieces shrink towards the vanishing
  * point the deeper they are, extruded ones get their visible sides, and all of
- * it is put in painting order. Geometry without depth is returned unchanged.
+ * it is put in painting order. Then it is turned the way the object's plane is
+ * turned. Geometry without depth that faces the viewer is returned unchanged.
  */
 export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
-  if (!hasDepth(geometry)) return geometry;
-  const { vanishing, distance: view } = scene;
+  // Seen straight on first, whichever way its plane is turned: that is the same
+  // view from the same spot, and only what is in front of what matters here.
+  const { view, scale } = scene;
+  const facing = hasDepth(geometry) ? projectFacing(geometry, scene) : geometry;
+  return view ? mapProjective(facing, view, scale) : facing;
+}
+
+/** What the viewer sees of the pieces, on a page parallel to them. */
+function projectFacing(geometry: Geometry, scene: Scene): Geometry {
+  const { vanishing, distance: view, fromBehind } = scene;
   const to = (depth: number) => (p: Vec) =>
     lerp(vanishing, p, depthScale(depth, view));
 
@@ -708,7 +718,16 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
   let morePieces = MAX_PIECES - geometry.length;
   let morePoints = MAX_POINTS - pointCount(geometry);
   const nearestFirst = geometry
-    .map((piece, index) => ({ piece, index, ...ON_PAGE, ...piece[0]?.depth }))
+    .map((piece, index) => {
+      const depth = { ...ON_PAGE, ...piece[0]?.depth };
+      if (!fromBehind) return { ...depth, piece, index };
+      // depth comes towards the viewer here, and stops before it gets there:
+      // this is past a vanishing point, where nobody draws on purpose, but an
+      // object shouldn't disappear when the point is dragged across it
+      const upTo = (d: number) => Math.max(-d, NEAREST * view);
+      const [near, far] = [upTo(depth.far), upTo(depth.near)];
+      return { ...depth, piece, index, near, far };
+    })
     // the rest is beside or behind the viewer, so out of sight
     .filter(({ near }) => near >= NEAREST * view)
     .sort((a, b) => a.near - b.near);

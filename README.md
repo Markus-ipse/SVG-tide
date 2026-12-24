@@ -30,7 +30,16 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 - **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely.
 - **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
 
-The guides are never exported. Hiding them keeps the depth of your shapes.
+### Two vanishing points
+
+Choose **2 points** in the top bar to look at a corner instead of a front. Both points sit on one horizon. Drag them closer together for a stronger perspective, further apart for a calmer one. Keep your drawing between them.
+
+- **Draw on** decides where new rectangles, ellipses, polygons and texts go: on a wall that runs to the left or the right point, or flat on the page. **Side** in the panel changes it later.
+- **Depth** goes to the other point. A shape that is flat on the page has one blue handle towards each point; the one you pull decides which side the shape becomes.
+- **Moving** a shape slides it along its wall, so it gets smaller further away. **Scale** in the panel shows how much.
+- **Lines and paths** are drawn on the page and snap to vertical and both points. A path keeps its looks when you give it depth; a smooth curve changes slightly.
+
+The guides are never exported. Hiding them keeps the perspective of your shapes.
 
 ## Text and numbering
 

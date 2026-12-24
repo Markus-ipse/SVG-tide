@@ -9,18 +9,22 @@ const decimals = (step: number) => {
 
 export function Row({
   label,
+  isGroup = false,
   children,
 }: {
   label: ReactNode;
+  /** For several buttons: a click on the label would press the first one. */
+  isGroup?: boolean;
   children: ReactNode;
 }) {
+  const Tag = isGroup ? "div" : "label";
   return (
-    <label className="flex min-h-7 items-center gap-2 text-xs">
+    <Tag className="flex min-h-7 items-center gap-2 text-xs">
       <span className="w-24 shrink-0 truncate text-neutral-400">{label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {children}
       </span>
-    </label>
+    </Tag>
   );
 }
 
@@ -319,5 +323,43 @@ export function Section({
       </header>
       <div className="px-3 pb-3">{children}</div>
     </section>
+  );
+}
+
+/** A few options side by side, one of them chosen. */
+export function Choice<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string; title?: string }[];
+  onChange(v: T): void;
+}) {
+  return (
+    <span
+      role="group"
+      aria-label={label}
+      className="flex h-7 shrink-0 items-center rounded bg-neutral-800 p-0.5"
+    >
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          title={o.title}
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={`h-6 whitespace-nowrap rounded px-2 text-xs ${
+            o.value === value
+              ? "bg-neutral-600 text-white"
+              : "text-neutral-400 hover:text-white"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </span>
   );
 }

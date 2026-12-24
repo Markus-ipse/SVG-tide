@@ -1,14 +1,25 @@
-import { SceneObject } from "../core/document";
+import { SceneObject, goesDeep, moveToPlane } from "../core/document";
 import { rotateAboutCenter } from "../core/evaluate";
 import { pointCount } from "../core/geometry";
-import { MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE } from "../core/perspective";
+import {
+  MAX_SCALE,
+  MAX_VIEW_DISTANCE,
+  MIN_SCALE,
+  MIN_SPREAD,
+  MIN_VIEW_DISTANCE,
+  Plane,
+  moveTo,
+} from "../core/perspective";
 import { SHAPE_LABELS, Shape } from "../core/shapes";
 import { useSelectedObject, useStore } from "../state/store";
 import { FONTS, FontId } from "../core/fonts";
 import { MAX_TEXT_LENGTH, TextAlign } from "../core/text";
+import { Vec } from "../core/vec";
 import {
+  Choice,
   ColorField,
   NumberField,
+  Row,
   Section,
   Select,
   TextAreaField,
@@ -326,7 +337,9 @@ function DocumentFields() {
 }
 
 function PerspectiveFields() {
-  const { enabled, x, y, distance } = useStore((s) => s.doc.perspective);
+  const { enabled, points, x, y, distance, left, right } = useStore(
+    (s) => s.doc.perspective,
+  );
   const change = useStore((s) => s.change);
   return (
     <Section title="Perspective">
@@ -336,6 +349,46 @@ function PerspectiveFields() {
         onChange={() => useStore.getState().togglePerspective()}
       />
       {enabled && (
+        <Row label="Vanishing points" isGroup>
+          <Choice
+            label="Vanishing points"
+            value={points}
+            options={[
+              { value: 1, label: "1" },
+              { value: 2, label: "2" },
+            ]}
+            onChange={(v) => useStore.getState().setVanishingPoints(v)}
+          />
+        </Row>
+      )}
+      {enabled && points === 2 && (
+        <>
+          <NumberField
+            label="Left point X"
+            value={left}
+            max={right - MIN_SPREAD}
+            onChange={(v) =>
+              change((d) => void (d.perspective.left = v), "doc:vl")
+            }
+          />
+          <NumberField
+            label="Right point X"
+            value={right}
+            min={left + MIN_SPREAD}
+            onChange={(v) =>
+              change((d) => void (d.perspective.right = v), "doc:vr")
+            }
+          />
+          <NumberField
+            label="Horizon Y"
+            value={y}
+            onChange={(v) =>
+              change((d) => void (d.perspective.y = v), "doc:vy")
+            }
+          />
+        </>
+      )}
+      {enabled && points === 1 && (
         <>
           <NumberField
             label="Vanishing X"
@@ -364,16 +417,25 @@ function PerspectiveFields() {
         </>
       )}
       <p className="pt-2 text-xs leading-relaxed text-neutral-500">
-        {enabled
-          ? "Drag the blue point to move the vanishing point. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
-          : "Show a vanishing point to draw towards (H)."}
+        {enabled && points === 2
+          ? "Drag the blue points to move them: closer together gives a stronger perspective. New shapes stand on the side chosen under Draw on. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Pull a shape's blue handle to give it depth."
+          : enabled
+            ? "Drag the blue point to move the vanishing point. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
+            : "Show a vanishing point to draw towards (H)."}
       </p>
     </Section>
   );
 }
 
+const PLANES: { value: Plane; label: string }[] = [
+  { value: "left", label: "Left side" },
+  { value: "right", label: "Right side" },
+  { value: "page", label: "Flat on the page" },
+];
+
 export function PropertiesPanel() {
   const object = useSelectedObject();
+  const perspective = useStore((s) => s.doc.perspective);
   if (!object)
     return (
       <>
@@ -384,6 +446,12 @@ export function PropertiesPanel() {
   const { id, style } = object;
   const update = (key: string, recipe: (o: SceneObject) => void) =>
     useStore.getState().updateObject(id, recipe, `${id}:${key}`);
+  const place = (o: SceneObject, p: Vec) =>
+    void Object.assign(o, moveTo(perspective, o, p));
+  // with two vanishing points there is no depth straight into the page
+  const planes = goesDeep(object)
+    ? PLANES.filter((p) => p.value !== "page")
+    : PLANES;
 
   return (
     <>
@@ -391,19 +459,43 @@ export function PropertiesPanel() {
         <NumberField
           label="X"
           value={object.x}
-          onChange={(v) => update("x", (o) => void (o.x = v))}
+          onChange={(v) => update("x", (o) => place(o, { x: v, y: o.y }))}
         />
         <NumberField
           label="Y"
           value={object.y}
-          onChange={(v) => update("y", (o) => void (o.y = v))}
+          onChange={(v) => update("y", (o) => place(o, { x: o.x, y: v }))}
         />
         <NumberField
           label="Rotation"
           value={object.rotation}
           suffix="°"
-          onChange={(v) => update("rot", (o) => rotateAboutCenter(o, v))}
+          onChange={(v) =>
+            update("rot", (o) => rotateAboutCenter(o, v, perspective))
+          }
         />
+        {perspective.points === 2 && (
+          <Select
+            label="Side"
+            value={object.plane}
+            options={planes}
+            onChange={(v) =>
+              update("plane", (o) => moveToPlane(o, v as Plane, perspective))
+            }
+          />
+        )}
+        {/* further down a wall the same size looks smaller */}
+        {(object.scale !== 1 ||
+          (perspective.points === 2 && object.plane !== "page")) && (
+          <NumberField
+            label="Scale"
+            value={object.scale}
+            min={MIN_SCALE}
+            max={MAX_SCALE}
+            step={0.01}
+            onChange={(v) => update("scale", (o) => void (o.scale = v))}
+          />
+        )}
         <ShapeFields object={object} />
       </Section>
       <Section title="Appearance">
