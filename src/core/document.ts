@@ -2,7 +2,7 @@ import { Field, ParamValue, Params } from "../modifiers/types";
 import { getModifier } from "../modifiers";
 import { getEffect } from "../effects";
 import { isHexColor } from "../effects/types";
-import { Piece, Segment, Subpath, pointCount } from "./geometry";
+import { Piece, PieceDepth, Segment, Subpath, pointCount } from "./geometry";
 import { DEFAULT_FONT, isFontId } from "./fonts";
 import {
   MAX_VIEW_DISTANCE,
@@ -108,6 +108,16 @@ function parsePoint(v: unknown): Vec | null {
   return Number.isNaN(x) || Number.isNaN(y) ? null : { x, y };
 }
 
+function parseDepth(v: Raw): PieceDepth {
+  const near = finite(v.near, 0);
+  return {
+    near,
+    far: Math.max(near, finite(v.far, near)),
+    shade: finite(v.shade, 0, 0, 1),
+    open: v.open === true,
+  };
+}
+
 function parseSubpath(v: unknown): Subpath | null {
   if (!isRecord(v) || !Array.isArray(v.segments)) return null;
   const start = parsePoint(v.start);
@@ -129,6 +139,7 @@ function parseSubpath(v: unknown): Subpath | null {
     start,
     segments,
     closed: v.closed === true,
+    ...(isRecord(v.depth) ? { depth: parseDepth(v.depth) } : {}),
     ...(isRecord(v.side)
       ? {
           side: {

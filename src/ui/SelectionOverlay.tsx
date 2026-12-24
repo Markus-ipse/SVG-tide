@@ -1,11 +1,14 @@
+import { useMemo } from "react";
 import { SceneObject } from "../core/document";
 import { objectScene, objectTransformAttr } from "../core/evaluate";
 import { pathData } from "../core/geometry";
 import { depthHandle, depthScale } from "../core/perspective";
+import { hasDepth, projectGeometry } from "../core/project";
 import { shapeBounds, shapeToGeometry } from "../core/shapes";
 import { getModifier } from "../modifiers";
-import { findExtrude, useStore } from "../state/store";
+import { useStore } from "../state/store";
 import { PERSPECTIVE } from "./PerspectiveGuides";
+import { depthHandles } from "./depthHandles";
 
 const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
@@ -48,18 +51,21 @@ export function SelectionOverlay({
   const midX = (box.minX + box.maxX) / 2;
   const midY = (box.minY + box.maxY) / 2;
   const perspective = useStore((s) => s.doc.perspective);
-  const extruded = findExtrude(object);
-  const scene = objectScene(object, perspective);
-  const depth =
-    perspective.enabled || extruded
-      ? depthHandle(
-          shapeBox,
-          scene.vanishing,
-          depthScale(Number(extruded?.params.depth ?? 0), scene.distance),
-          px,
-        )
-      : null;
-  const outline = shapeToGeometry(object.shape).map(pathData).join("");
+  const { shape, modifiers, x, y, rotation } = object;
+  const scene = useMemo(
+    () => objectScene({ x, y, rotation }, perspective),
+    [x, y, rotation, perspective],
+  );
+  const handles = useMemo(
+    () => depthHandles({ shape, modifiers }, perspective.enabled),
+    [shape, modifiers, perspective.enabled],
+  );
+  const flat = useMemo(() => shapeToGeometry(shape), [shape]);
+  const deep = hasDepth(flat) ? scene : null;
+  const outline = useMemo(
+    () => (deep ? projectGeometry(flat, deep) : flat).map(pathData).join(""),
+    [flat, deep],
+  );
 
   return (
     <g transform={objectTransformAttr(object)}>
@@ -152,37 +158,46 @@ export function SelectionOverlay({
           );
         })}
 
-      {depth && (
-        <g>
-          <line
-            x1={depth.corner.x}
-            y1={depth.corner.y}
-            x2={scene.vanishing.x}
-            y2={scene.vanishing.y}
-            stroke={PERSPECTIVE}
-            strokeWidth={1.25 * px}
-            strokeDasharray={`${5 * px} ${4 * px}`}
-            pointerEvents="none"
-          />
-          <g data-handle="depth" style={{ cursor: "move" }}>
-            <title>Depth: pull towards the vanishing point</title>
-            <circle
-              cx={depth.at.x}
-              cy={depth.at.y}
-              r={11 * px}
-              fill="transparent"
+      {handles.map((handle, i) => {
+        const k = depthScale(handle.value, scene.distance);
+        const { vanishing } = scene;
+        const depth = depthHandle(handle.box, vanishing, k, px, handle.rank);
+        if (!depth) return null;
+        const { corner, back, at } = depth;
+        // the line starts where the handle can't go beyond: at the corner, or
+        // further out when it has been pulled towards the viewer
+        const from = k > 1 ? back : corner;
+        const r = 5.5 * px;
+        return (
+          <g key={handle.modifierId ?? "new"}>
+            <line
+              x1={from.x}
+              y1={from.y}
+              x2={vanishing.x}
+              y2={vanishing.y}
+              stroke={PERSPECTIVE}
+              strokeWidth={1.25 * px}
+              strokeDasharray={`${5 * px} ${4 * px}`}
+              pointerEvents="none"
             />
-            <circle
-              cx={depth.at.x}
-              cy={depth.at.y}
-              r={5.5 * px}
-              fill={PERSPECTIVE}
-              stroke="#fff"
-              strokeWidth={1.5 * px}
-            />
+            <g data-handle="depth" data-depth={i} style={{ cursor: "move" }}>
+              <title>{handle.title}</title>
+              <circle cx={at.x} cy={at.y} r={11 * px} fill="transparent" />
+              {/* round for the shape's own depth, square for copies */}
+              <rect
+                x={at.x - r}
+                y={at.y - r}
+                width={2 * r}
+                height={2 * r}
+                rx={handle.extrudes ? r : 1.5 * px}
+                fill={PERSPECTIVE}
+                stroke="#fff"
+                strokeWidth={1.5 * px}
+              />
+            </g>
           </g>
-        </g>
-      )}
+        );
+      })}
 
       {/* modifier gizmos, on top so they stay reachable */}
       {object.modifiers.map((m) => {

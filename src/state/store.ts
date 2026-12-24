@@ -9,12 +9,13 @@ import {
   emptyDoc,
   parseDoc,
 } from "../core/document";
-import { evaluateStack, objectScene } from "../core/evaluate";
+import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
-import { MAX_DEPTH, extrude } from "../modifiers/extrude";
+import { extrude } from "../modifiers/extrude";
+import { MAX_DEPTH } from "../modifiers/types";
 import { getEffect } from "../effects";
 
 /** The two per-object lists that share one panel UI. */
@@ -86,8 +87,17 @@ interface State {
   togglePerspective(): void;
 
   addModifier(objectId: string, type: string): void;
-  /** Set the depth of the object's Extrude modifier, adding one if needed. */
-  setDepth(objectId: string, depth: number, key?: string): void;
+  /**
+   * Set a depth from its handle on the canvas: the `param` of a modifier, or
+   * with a null id the depth of a new Extrude (then or later in the same drag).
+   */
+  setDepth(
+    objectId: string,
+    modifierId: string | null,
+    param: string,
+    depth: number,
+    key?: string,
+  ): void;
   addEffect(objectId: string, type: string): void;
   /** Edit one modifier or effect; `list` says which list it is in. */
   updateItem(
@@ -120,10 +130,6 @@ function loadInitialDoc(): Doc {
 }
 
 const find = (doc: Doc, id: string) => doc.objects.find((o) => o.id === id);
-
-/** The modifier the depth handle on the canvas controls. */
-export const findExtrude = (o: SceneObject) =>
-  o.modifiers.find((m) => m.enabled && m.type === extrude.type);
 
 const NO_BOUNDS = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
@@ -300,14 +306,18 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  setDepth(objectId, depth, key) {
-    depth = Math.min(MAX_DEPTH, depth);
+  setDepth(objectId, modifierId, param, depth, key) {
+    depth = Math.min(MAX_DEPTH, Math.max(-MAX_DEPTH, depth));
     get().updateObject(
       objectId,
       (o) => {
-        const existing = findExtrude(o);
-        if (existing) existing.params.depth = depth;
-        else if (depth > 0)
+        const existing = o.modifiers.find((m) =>
+          modifierId
+            ? m.id === modifierId
+            : m.enabled && m.type === extrude.type,
+        );
+        if (existing) existing.params[param] = depth;
+        else if (!modifierId && depth > 0)
           o.modifiers.push({
             id: createId(),
             type: extrude.type,
@@ -323,16 +333,9 @@ export const useStore = create<State>((set, get) => ({
 
   addModifier(objectId, type) {
     const def = getModifier(type);
-    const { doc } = get();
-    const object = find(doc, objectId);
+    const object = find(get().doc, objectId);
     if (!def || !object) return;
-    const incoming = bounds(
-      evaluateStack(
-        object.shape,
-        object.modifiers,
-        objectScene(object, doc.perspective),
-      ),
-    );
+    const incoming = bounds(evaluateStack(object.shape, object.modifiers));
     get().updateObject(objectId, (o) => {
       o.modifiers.push({
         id: createId(),
@@ -395,17 +398,14 @@ export const useStore = create<State>((set, get) => ({
   },
 
   applyModifier(objectId, modifierId) {
-    const { perspective } = get().doc;
     get().updateObject(objectId, (o) => {
       const index = o.modifiers.findIndex((m) => m.id === modifierId);
       if (index < 0) return;
       // without its font a text has no outlines yet; baking would erase it
       if (o.shape.kind === "text" && !getFont(o.shape.font)) return;
       const baked = o.modifiers.slice(0, index + 1);
-      o.shape = {
-        kind: "path",
-        pieces: evaluateStack(o.shape, baked, objectScene(o, perspective)),
-      };
+      // pieces keep their depth, so what is left of the stack still fits
+      o.shape = { kind: "path", pieces: evaluateStack(o.shape, baked) };
       // disabled modifiers above were not baked in, so they stay
       o.modifiers = [
         ...baked.filter((m) => !m.enabled && m.id !== modifierId),

@@ -40,7 +40,7 @@ export const defaultPerspective = (
   distance: Math.max(width, height, MIN_VIEW_DISTANCE),
 });
 
-/** The document's perspective as seen from inside one object, for modifiers. */
+/** The document's perspective as seen from inside one object. */
 export interface Scene {
   /** The vanishing point in the object's local coordinates. */
   vanishing: Vec;
@@ -49,9 +49,15 @@ export interface Scene {
   rotation: number;
 }
 
-/** How much smaller something looks `depth` units further away, in (0, 1]. */
+/**
+ * The closest to the viewer that things are drawn, as a (negative) depth
+ * relative to the view distance; the viewer is at -1.
+ */
+export const NEAREST = -0.95;
+
+/** How much smaller something looks `depth` units further away (1 on the page). */
 export const depthScale = (depth: number, viewDistance: number) =>
-  viewDistance / (viewDistance + Math.max(0, depth));
+  viewDistance / (viewDistance + Math.max(NEAREST * viewDistance, depth));
 
 /** The depth that gives `depthScale` = `k`. */
 export const depthForScale = (k: number, viewDistance: number) =>
@@ -156,13 +162,15 @@ export function snapToPerspective(
  * Where to put the handle that pulls an object towards the vanishing point:
  * it slides along the line from `corner` (a corner of the shape's box) to the
  * vanishing point. All in the object's local coordinates; `px` is the size of
- * a screen pixel. Null when the shape sits on the vanishing point.
+ * a screen pixel. `rank` picks another corner than the best one, to keep two
+ * handles apart. Null when the shape sits on the vanishing point.
  */
 export function depthHandle(
   box: BBox,
   vanishing: Vec,
   k: number,
   px: number,
+  rank = 0,
 ): { corner: Vec; back: Vec; at: Vec } | null {
   const corners = [
     { x: box.minX, y: box.minY },
@@ -172,8 +180,10 @@ export function depthHandle(
   ].sort((a, b) => distance(a, vanishing) - distance(b, vanishing));
   // the nearest corner's back edge is the one in view, but a corner almost at
   // the vanishing point leaves no room to drag
-  const corner =
-    corners.find((c) => distance(c, vanishing) > 60 * px) ?? corners[3];
+  const isRoomy = (c: Vec) => distance(c, vanishing) > 60 * px;
+  const roomy = corners.filter(isRoomy);
+  const tight = corners.filter((c) => !isRoomy(c)).reverse();
+  const corner = [...roomy, ...tight][rank % 4];
   const length = distance(corner, vanishing);
   if (length < 1e-6) return null;
   const back = lerp(vanishing, corner, k);

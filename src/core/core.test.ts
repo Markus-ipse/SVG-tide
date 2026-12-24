@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { demoDoc } from "./demo";
 import { MAX_DOC_POINTS, ModifierInstance, parseDoc } from "./document";
 import { evaluateStack, exportSvg, objectFilter } from "./evaluate";
-import { bounds, pathData } from "./geometry";
+import { Geometry, Piece, bounds, cubicAt, pathData } from "./geometry";
 import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
 import { getModifier, MODIFIERS } from "../modifiers";
 import { FONTS, registerFont } from "./fonts";
@@ -15,8 +15,8 @@ import {
   removePoint,
   splineSubpath,
 } from "./spline";
-import { bboxCenter, bboxWidth, pointCount } from "./geometry";
-import { budgetSpacing, MAX_POINTS } from "../modifiers/types";
+import { bboxCenter, bboxHeight, bboxWidth, pointCount } from "./geometry";
+import { budgetSpacing, MAX_PIECES, MAX_POINTS } from "../modifiers/types";
 import { MAX_FILTER_PAD } from "../effects/filter";
 import { shadeColor } from "./color";
 import {
@@ -29,7 +29,9 @@ import {
   scaleAlong,
   snapToPerspective,
 } from "./perspective";
+import { projectGeometry } from "./project";
 import { Vec, cross, distance, sub } from "./vec";
+import { depthHandles } from "../ui/depthHandles";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -677,9 +679,11 @@ describe("perspective", () => {
     distance: viewDistance,
     rotation: 0,
   });
+  const drawn = (shape: Shape, modifiers: ModifierInstance[], at: Scene) =>
+    projectGeometry(evaluateStack(shape, modifiers), at);
   // depth 100 at view distance 100: the far side is half as big
   const extruded = (shape: Shape, at: Scene, params = {}) =>
-    evaluateStack(shape, [mod("extrude", { depth: 100, ...params })], at);
+    drawn(shape, [mod("extrude", { depth: 100, ...params })], at);
   /** Distance from `v` to the endless line through a and b. */
   const offLine = (v: Vec, a: Vec, b: Vec) =>
     Math.abs(cross(sub(b, a), sub(v, a))) / distance(a, b);
@@ -694,7 +698,7 @@ describe("perspective", () => {
     const at = scene(300, -100); // up and to the right of the 100 × 50 box
     const out = extruded(rect, at);
     expect(out).toHaveLength(3); // top, right, front
-    expect(out[2]).toEqual(shapeToGeometry(rect)[0]); // the front goes on top
+    expect(pathData(out[2])).toBe(pathData(shapeToGeometry(rect)[0])); // the front goes on top
     const d = out.map(pathData);
     expect(d).toContain("M0 0L100 0L200 -50L150 -50Z");
     expect(d).toContain("M100 0L100 50L200 -25L200 -50Z");
@@ -834,35 +838,348 @@ describe("perspective", () => {
     );
   });
 
-  it("does nothing without a scene or depth, and stays within limits", () => {
-    const m = mod("extrude");
-    expect(evaluateStack(rect, [m])).toHaveLength(1);
+  it("draws nothing extra without depth, and stays within limits", () => {
     expect(extruded(rect, scene(300, -100), { depth: 0 })).toHaveLength(1);
     const text = newText("W".repeat(2000));
     const stack = Array.from({ length: 6 }, () => mod("extrude"));
-    const out = evaluateStack(text, stack, scene(300, -500));
+    const out = drawn(text, stack, scene(300, -500));
     expect(pointCount(out)).toBeLessThanOrEqual(MAX_POINTS);
   });
 
   it("keeps the shaded sides through other modifiers, Apply and a save", () => {
     const at = scene(300, -100);
     for (const def of MODIFIERS) {
-      const out = evaluateStack(rect, [mod("extrude"), mod(def.type)], at);
+      const out = drawn(rect, [mod("extrude"), mod(def.type)], at);
       expect(
         out.some(([s]) => s.side),
         def.type,
       ).toBe(true);
     }
-    const applied = { kind: "path", pieces: extruded(rect, at) };
+    const applied = {
+      kind: "path",
+      pieces: evaluateStack(rect, [mod("extrude", { shade: 0.5 })]),
+    };
     const doc = parseDoc({
       objects: [
         { shape: applied, style: { fill: "#38bdf8", stroke: "#000000" } },
       ],
     })!;
     expect(doc.objects[0].shape).toEqual(applied);
-    // front: the object's fill; top and right: darker shades of their own
+    // front: the object's fill; bottom and right: darker shades of their own
     const fills = exportSvg(doc).match(/<path [^>]*fill="[^"]+"/g)!;
     expect(new Set(fills).size).toBe(2);
+  });
+
+  it("still loads sides that older versions baked into the outlines", () => {
+    const pieces = extruded(rect, scene(300, -100)).map((piece) =>
+      piece.map(({ start, segments, closed, side }) => ({
+        start,
+        segments,
+        closed,
+        ...(side && { side }),
+      })),
+    );
+    const doc = parseDoc({ objects: [{ shape: { kind: "path", pieces } }] })!;
+    expect(doc.objects[0].shape).toEqual({ kind: "path", pieces });
+    expect(drawn(doc.objects[0].shape, [], scene(0, 0))).toEqual(pieces);
+  });
+
+  it("gives every sideways copy the sides that face the vanishing point", () => {
+    // three boxes, the middle one straight below the point
+    const stack = [mod("extrude"), mod("array", { count: 3, relativeX: 2 })];
+    const out = drawn(rect, stack, scene(250, -200));
+    const sides = out.filter(([s]) => s.side).map((p) => bounds([p]));
+    expect(sides).toHaveLength(5); // three tops, and one side each for the outer two
+    const upright = sides.filter((b) => b.maxY > 0);
+    expect(upright.map((b) => b.minX).sort((a, b) => a - b)).toEqual([
+      100,
+      expect.closeTo(325, 6),
+    ]);
+  });
+
+  it("spaces copies in depth, smaller and closer together further away", () => {
+    const at = scene(0, 0);
+    const stack = [mod("array", { relativeX: 0, offsetDepth: 100, count: 4 })];
+    const out = drawn(rect, stack, at);
+    const widths = out.map((p) => bboxWidth(bounds([p])));
+    // 1/1, 1/2, 1/3, 1/4 of the size, the farthest painted first
+    [25, 100 / 3, 50, 100].forEach((w, i) => expect(widths[i]).toBeCloseTo(w));
+    // outlines get thinner at the same rate
+    expect(out.map(([s]) => s.strokeScale)).toEqual([
+      0.25,
+      expect.closeTo(1 / 3),
+      0.5,
+      1,
+    ]);
+  });
+
+  it("makes boxes meet when spaced by their depth, in either order", () => {
+    const at = scene(300, -100);
+    const box = mod("extrude", { depth: 40 });
+    const row = mod("array", { relativeX: 0, offsetDepth: 40, count: 3 });
+    const out = drawn(rect, [box, row], at);
+    expect(drawn(rect, [row, box], at)).toEqual(out);
+    const light = Math.max(...out.map(([s]) => s.side?.light ?? -1));
+    const tops = out
+      .filter(([s]) => s.side?.light === light)
+      .map((p) => bounds([p]))
+      .sort((a, b) => b.maxY - a.maxY);
+    expect(tops).toHaveLength(3);
+    expect(tops[1].maxY).toBeCloseTo(tops[0].minY);
+    expect(tops[2].maxY).toBeCloseTo(tops[1].minY);
+  });
+
+  it("counts copies into the page from the nearest one", () => {
+    const row = mod("array", { relativeX: 0, offsetDepth: 100, count: 3 });
+    const out = drawn(newText("#"), [row], scene(500, 500));
+    const heights = ["3", "2", "1"].map(
+      (label, i) =>
+        bboxHeight(bounds(shapeToGeometry(newText(label)))) / (3 - i),
+    );
+    out.forEach((piece, i) =>
+      expect(bboxHeight(bounds([piece]))).toBeCloseTo(heights[i]),
+    );
+  });
+
+  it("leaves out copies that are beside or behind the viewer", () => {
+    const row = mod("array", { relativeX: 0, offsetDepth: -60, count: 4 });
+    const out = drawn(rect, [row], scene(0, 0));
+    expect(out).toHaveLength(2); // at 0 and -60; the viewer is at -100
+    expect(bboxWidth(bounds([out[1]]))).toBeCloseTo(250); // nearest on top
+  });
+
+  it("paints boxes in depth over what they hide", () => {
+    // a wide box in front of a tall one that sticks up behind it
+    const box = (x: number, y: number, w: number, h: number, near: number) =>
+      shapeToGeometry({ ...rect, x, y, width: w, height: h })[0].map((s) => ({
+        ...s,
+        depth: { near, far: near + 50, shade: 0.25, open: false },
+      }));
+    const wide = box(0, 0, 200, 50, 0);
+    const tall = box(50, -100, 50, 150, 100);
+    for (const pieces of [
+      [wide, tall],
+      [tall, wide],
+    ]) {
+      const out = drawn({ kind: "path", pieces }, [], scene(100, -300));
+      const scales = out.map(([s]) => s.strokeScale!);
+      expect(scales).toEqual([...scales].sort((a, b) => a - b));
+      expect(out[out.length - 1][0].side).toBeUndefined();
+    }
+  });
+
+  it("shows the box that a view line meets first, also when staggered", () => {
+    const size = 60;
+    const box: Shape = { ...rect, width: size, height: size };
+    const inside = (piece: Piece, p: Vec) => {
+      const { start, segments } = piece[0];
+      const corners = [start, ...segments.map((s) => s.to)];
+      const turns = corners.map((a, i) =>
+        Math.sign(cross(sub(corners[(i + 1) % corners.length], a), sub(p, a))),
+      );
+      return Math.abs(turns.reduce((a, b) => a + b, 0)) === corners.length;
+    };
+    let compared = 0;
+    for (const [dx, dy, gap] of [
+      [1.1, 1, 20],
+      [1, 0, 30],
+      [1.2, -0.5, -15],
+      [0, 0, 130],
+    ])
+      for (const at of [scene(300, 180), scene(90, -150), scene(-200, 40)]) {
+        const row = {
+          count: 3,
+          relativeX: dx,
+          relativeY: dy,
+          offsetDepth: gap,
+        };
+        const out = drawn(box, [mod("extrude"), mod("array", row)], at);
+        /** The size of the nearest box on the view line through `p`, 0 for none. */
+        const firstHit = (p: Vec) => {
+          const hits = [0, 1, 2].flatMap((i) => {
+            // the line is at vanishing + (p - vanishing) * m, with m from 1 up
+            let from = 1 + (i * gap) / at.distance;
+            const size0 = 1 / from;
+            let to = from + 100 / at.distance;
+            for (const [v, d, lo] of [
+              [at.vanishing.x, p.x - at.vanishing.x, i * dx * size],
+              [at.vanishing.y, p.y - at.vanishing.y, i * dy * size],
+            ]) {
+              const ends = [(lo - v) / d, (lo + size - v) / d];
+              from = Math.max(from, Math.min(...ends));
+              to = Math.min(to, Math.max(...ends));
+            }
+            return from < to ? [{ from, size0 }] : [];
+          });
+          return hits.sort((a, b) => a.from - b.from)[0]?.size0 ?? 0;
+        };
+        for (let x = -100.3; x < 300; x += 9)
+          for (let y = -120.7; y < 220; y += 9) {
+            const expected = firstHit({ x, y });
+            // right at an edge rounding decides
+            const near = [-0.1, 0.1].flatMap((d) => [
+              firstHit({ x: x + d, y }),
+              firstHit({ x, y: y + d }),
+            ]);
+            if (near.some((n) => n !== expected)) continue;
+            const top = out.filter((piece) => inside(piece, { x, y })).pop();
+            expect(top?.[0].strokeScale ?? 0).toBeCloseTo(expected, 9);
+            if (expected) compared++;
+          }
+      }
+    expect(compared).toBeGreaterThan(1000);
+  });
+
+  it("keeps the fronts of extruded letters clear of the sides behind them", () => {
+    const text = { ...newText("PERSPEKTIV"), size: 60 };
+    const at = scene(200, -300, 600);
+    const row = { count: 6, relativeX: 0, relativeY: -1.1, offsetDepth: 30 };
+    const out = drawn(text, [mod("extrude"), mod("array", row)], at);
+    const outlines = out.map((piece) =>
+      piece.map(({ start, segments }) =>
+        segments.reduce(
+          (points, seg) => {
+            if (seg.type === "L") return [...points, seg.to];
+            const from = points[points.length - 1];
+            for (let t = 0.125; t <= 1; t += 0.125)
+              points.push(cubicAt(from, seg.c1, seg.c2, seg.to, t));
+            return points;
+          },
+          [start],
+        ),
+      ),
+    );
+    const covers = (i: number, p: Vec) => {
+      let turns = 0;
+      for (const points of outlines[i])
+        points.forEach((a, j) => {
+          const b = points[(j + 1) % points.length];
+          if (a.y <= p.y === b.y <= p.y) return;
+          const side = cross(sub(b, a), sub(p, a));
+          if (a.y <= p.y ? side > 0 : side < 0) turns += a.y <= p.y ? 1 : -1;
+        });
+      return turns !== 0;
+    };
+    let checked = 0;
+    out.forEach(([front], i) => {
+      if (front.side) return;
+      const box = bounds([out[i]]);
+      for (let x = box.minX; x < box.maxX; x += 7.3)
+        for (let y = box.minY; y < box.maxY; y += 5.1) {
+          if (!covers(i, { x, y })) continue;
+          checked++;
+          // only something that starts closer to the viewer may cover it
+          for (let j = i + 1; j < out.length; j++)
+            if (out[j][0].strokeScale! <= front.strokeScale! + 1e-9)
+              expect(covers(j, { x, y })).toBe(false);
+        }
+    });
+    expect(checked).toBeGreaterThan(300);
+  });
+
+  it("gives the nearest shapes their sides when there are too many", () => {
+    const stack = [
+      mod("extrude"),
+      mod("array", { count: 200, relativeX: 1.2 }),
+      mod("array", { count: 60, relativeX: 0, offsetDepth: 100 }),
+    ];
+    const out = drawn(rect, stack, scene(300, -5000));
+    expect(out.length).toBeLessThanOrEqual(MAX_PIECES);
+    expect(pointCount(out)).toBeLessThanOrEqual(MAX_POINTS);
+    const depths = (withSide: boolean) =>
+      out
+        .filter(([s]) => Boolean(s.side) === withSide)
+        .map(([s]) => s.strokeScale!);
+    expect(depths(false)).toHaveLength(12000); // every front is there
+    expect(depths(true).length).toBeGreaterThan(7000);
+    expect(Math.max(...depths(true))).toBe(1);
+    expect(Math.min(...depths(true))).toBeGreaterThan(1 / 30);
+  });
+
+  it("draws a file with one huge, winding outline", () => {
+    // every curve turns its other side to the viewer twice, which makes more
+    // sides than a function call can take as arguments
+    const segments = Array.from({ length: 49000 }, (_, i) => ({
+      type: "C" as const,
+      c1: { x: i % 2 ? 90 : -40, y: i / 100 },
+      c2: { x: i % 2 ? -40 : 90, y: i / 100 },
+      to: { x: (i % 2) * 50, y: i / 100 },
+    }));
+    for (const far of [10, 100]) {
+      const depth = { near: 10, far, shade: 0.25, open: false };
+      const outline = { start: { x: 0, y: 0 }, segments, closed: true, depth };
+      const out = projectGeometry([[outline]], scene(25, -100000));
+      expect(out.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps depth handles apart around the vanishing point", () => {
+    const box = shapeBounds(rect);
+    const [a, b, c] = [0, 1, 2].map(
+      (rank) => depthHandle(box, bboxCenter(box), 0.5, 1, rank)!.at,
+    );
+    expect(distance(a, b)).toBeGreaterThan(10);
+    expect(distance(b, c)).toBeGreaterThan(10);
+    expect(distance(a, c)).toBeGreaterThan(10);
+  });
+
+  it("widens the filter for outlines closer than the page", () => {
+    const o = parseDoc({
+      objects: [
+        {
+          shape: rect,
+          style: { stroke: "#000000", strokeWidth: 10 },
+          effects: [{ type: "blur" }],
+        },
+      ],
+    })!.objects[0];
+    const near = shapeToGeometry(rect).map((p) =>
+      p.map((s) => ({ ...s, strokeScale: 4 })),
+    );
+    const width = (g: Geometry) => objectFilter(o, g)!.width;
+    expect(width(near) - width(shapeToGeometry(rect))).toBe(30);
+  });
+
+  it("puts depth handles on copies in view, each on its own corner", () => {
+    const row = mod("array", { count: 3, relativeX: 2, offsetDepth: 100 });
+    const handles = (modifiers: ModifierInstance[], enabled = true) =>
+      depthHandles({ shape: rect, modifiers }, enabled);
+    const boxes = handles([row]).map((h) => [h.key, h.box.minX, h.box.maxX]);
+    // the second copy sets the spacing; the first gets the new Extrude
+    expect(boxes).toEqual([
+      ["offsetDepth", 200, 300],
+      ["depth", 0, 100],
+    ]);
+    const all = handles([mod("extrude"), row, { ...row, id: "second" }]);
+    expect(all.map((h) => h.rank)).toEqual([0, 1, 2]);
+    // only what already has depth keeps its handle without the guides
+    expect(handles([row], false).map((h) => h.key)).toEqual(["offsetDepth"]);
+    expect(handles([], false)).toEqual([]);
+    expect(handles([{ ...row, enabled: false }])).toHaveLength(1);
+    expect(depthHandles({ shape: newText(""), modifiers: [] }, true)).toEqual(
+      [],
+    );
+  });
+
+  it("offers the depth of an array in perspective, or when it is set", () => {
+    const field = getModifier("array")!.fields.find(
+      (f) => f.key === "offsetDepth",
+    )!;
+    const shown = (offsetDepth: number, perspective: boolean) =>
+      field.visible!(
+        { ...getModifier("array")!.defaults(bounds([])), offsetDepth },
+        { perspective },
+      );
+    expect(shown(0, false)).toBe(false);
+    expect(shown(0, true)).toBe(true);
+    expect(shown(10, false)).toBe(true);
+    // files from before the field existed
+    const old = parseDoc({
+      objects: [
+        { shape: rect, modifiers: [{ type: "array", params: { count: 2 } }] },
+      ],
+    })!;
+    expect(old.objects[0].modifiers[0].params.offsetDepth).toBe(0);
   });
 
   it("shades light and dark fills with the bright side towards the light", () => {

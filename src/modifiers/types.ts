@@ -1,5 +1,4 @@
 import { BBox, Geometry, geometryLength, pointCount } from "../core/geometry";
-import { Scene } from "../core/perspective";
 import { Vec } from "../core/vec";
 
 export type ParamValue = number | boolean | string;
@@ -8,8 +7,8 @@ export type Params = Record<string, ParamValue>;
 interface FieldBase<P> {
   key: keyof P & string;
   label: string;
-  /** Hide the field when it is irrelevant for the current params. */
-  visible?: (params: P) => boolean;
+  /** Hide the field when it is irrelevant for the current params or document. */
+  visible?: (params: P, doc: { perspective: boolean }) => boolean;
 }
 
 export type Field<P> =
@@ -37,6 +36,22 @@ export interface Gizmo<P> {
   guides?(params: P): { vertical: boolean; horizontal: boolean };
 }
 
+/** An on-canvas handle that is pulled towards the vanishing point. */
+export interface DepthHandle<P> {
+  /** The number field it sets: a distance into the page. */
+  key: keyof P & string;
+  title: string;
+  visible?(params: P): boolean;
+  /**
+   * The outlines whose box it slides from a corner of. A single piece keeps the
+   * handle on something in view instead of in between copies.
+   */
+  target(params: P, input: Geometry): Geometry;
+}
+
+/** Most depth one modifier can add. */
+export const MAX_DEPTH = 1000000;
+
 /**
  * The modifier's input as copy number `index` sees it. Only numbered text
  * (`#`) differs between copies; for anything else it returns the input.
@@ -58,20 +73,11 @@ export interface ModifierDef<P extends Params = Params> {
    * Duplicating modifiers fill copy i (i ≥ 1) from `copy(i)`, so numbered
    * text counts up, but take all placement from `geometry` (copy 0), so
    * copies with wider numbers still land on the same evenly spaced slots.
-   *
-   * `scene` is the document's perspective in the object's coordinates. A
-   * modifier that reads it must set `usesScene`, or the canvas won't
-   * re-evaluate it when the object or the vanishing point moves.
    */
-  apply(
-    geometry: Geometry,
-    params: P,
-    copy?: CopySource,
-    scene?: Scene,
-  ): Geometry;
-  usesScene?: boolean;
+  apply(geometry: Geometry, params: P, copy?: CopySource): Geometry;
   fields: Field<P>[];
   gizmo?: Gizmo<P>;
+  depthHandle?: DepthHandle<P>;
 }
 
 /** Most pieces a duplicating modifier may output, so stacked arrays cannot freeze the tab. */

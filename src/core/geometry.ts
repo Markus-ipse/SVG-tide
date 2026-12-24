@@ -16,8 +16,29 @@ export interface Subpath {
   start: Vec;
   segments: Segment[];
   closed: boolean;
-  /** Set on the sides of an extruded shape. A piece takes it from its first subpath. */
+  // These describe the whole piece, which takes them from its first subpath.
+  /** Where the piece is in depth, when it isn't flat on the page. */
+  depth?: PieceDepth;
+  /** Set on the sides of an extruded shape as drawn. */
   side?: SideShade;
+  /** Outlines get thinner with distance: their width relative to the object's. */
+  strokeScale?: number;
+}
+
+/**
+ * The depth of a piece. Its points stay at the size they would have on the
+ * page; perspective is applied when the finished stack is drawn
+ * (`projectGeometry`).
+ */
+export interface PieceDepth {
+  /** How far into the page its front is. Negative = towards the viewer. */
+  near: number;
+  /** How far its back is; more than `near` for an extruded shape. */
+  far: number;
+  /** Shading of the sides, 0–1. */
+  shade?: number;
+  /** Leave out the front to show the inside. */
+  open?: boolean;
 }
 
 /** How the fill of a side differs from the object's own. */
@@ -61,6 +82,18 @@ export const mapGeometry = (
   geometry: Geometry,
   fn: (p: Vec) => Vec,
 ): Geometry => geometry.map((piece) => piece.map((sub) => mapSubpath(sub, fn)));
+
+/** Set the depth of every piece, from the depth it has. */
+export const withDepth = (
+  geometry: Geometry,
+  fn: (depth: PieceDepth) => PieceDepth,
+): Geometry =>
+  geometry.map((piece) =>
+    piece.map((sub) => ({
+      ...sub,
+      depth: fn(sub.depth ?? { near: 0, far: 0 }),
+    })),
+  );
 
 export const transformGeometry = (geometry: Geometry, m: Mat): Geometry =>
   mapGeometry(geometry, (p) => applyMat(m, p));

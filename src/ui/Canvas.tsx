@@ -18,7 +18,6 @@ import {
   objectTransformAttr,
   piecePaint,
   rotateAboutCenter,
-  usesScene,
 } from "../core/evaluate";
 import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
 import {
@@ -31,6 +30,7 @@ import {
   scaleAlong,
   snapToPerspective,
 } from "../core/perspective";
+import { hasDepth, projectGeometry } from "../core/project";
 import { createId } from "../core/random";
 import { Shape, resizeShape, shapeBounds } from "../core/shapes";
 import {
@@ -42,9 +42,10 @@ import {
 import { newText } from "../core/text";
 import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
 import { getModifier } from "../modifiers";
-import { Tool, findExtrude, useStore } from "../state/store";
+import { Tool, useStore } from "../state/store";
 import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
 import { SelectionOverlay } from "./SelectionOverlay";
+import { DepthHandleInfo, depthHandles } from "./depthHandles";
 import { focusTextField } from "./focus";
 
 type Drag =
@@ -83,10 +84,12 @@ type Drag =
       kind: "depth";
       id: string;
       key: string;
+      handle: DepthHandleInfo;
       corner: Vec;
       vanishing: Vec;
       toLocal: Mat;
-      /** Depth scale minus the pointer's at the start, so the depth doesn't jump. */
+      /** Depth scale at the start, and where on that scale the pointer grabbed. */
+      start: number;
       grab: number;
     }
   | {
@@ -98,7 +101,7 @@ type Drag =
       screen: Vec;
     };
 
-/** The far end of the depth handle: the deepest an object can be pulled. */
+/** The far end of a depth handle: the deepest an object can be pulled. */
 const MIN_DEPTH_SCALE = 0.02;
 
 const snap = (p: Vec): Vec => ({ x: Math.round(p.x), y: Math.round(p.y) });
@@ -226,17 +229,22 @@ const ObjectView = memo(function ObjectView({
 }: {
   object: SceneObject;
   zoom: number;
-  /** Only passed when a modifier needs it, so other objects don't re-evaluate. */
-  perspective?: Perspective;
+  perspective: Perspective;
 }) {
   const { x, y, rotation, style } = object;
+  const flat = useMemo(
+    () => evaluateStack(object.shape, object.modifiers),
+    [object.shape, object.modifiers],
+  );
+  // only shapes with depth look different when they or the vanishing point move
+  const deep = useMemo(() => hasDepth(flat), [flat]);
   const scene = useMemo(
-    () => perspective && objectScene({ x, y, rotation }, perspective),
-    [perspective, x, y, rotation],
+    () => (deep ? objectScene({ x, y, rotation }, perspective) : null),
+    [deep, x, y, rotation, perspective],
   );
   const geometry = useMemo(
-    () => evaluateStack(object.shape, object.modifiers, scene),
-    [object.shape, object.modifiers, scene],
+    () => (scene ? projectGeometry(flat, scene) : flat),
+    [flat, scene],
   );
   const pieces = useMemo(
     () =>
@@ -245,7 +253,7 @@ const ObjectView = memo(function ObjectView({
         paint: piecePaint(piece, style),
       })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [geometry, style.fill, style.stroke],
+    [geometry, style.fill, style.stroke, style.strokeWidth],
   );
   const filter = useMemo(
     () => objectFilter(object, geometry),
@@ -632,19 +640,16 @@ export function Canvas() {
       };
       return;
     }
-    if (current && handle?.dataset.handle === "depth") {
-      const { vanishing, distance } = objectScene(
-        current,
-        store.doc.perspective,
-      );
-      const depth = Number(findExtrude(current)?.params.depth ?? 0);
-      const k = depthScale(depth, distance);
-      const at = depthHandle(
-        shapeBounds(current.shape),
-        vanishing,
-        k,
-        1 / store.view.zoom,
-      );
+    if (current && handle?.dataset.depth) {
+      const { perspective } = store.doc;
+      const info = depthHandles(current, perspective.enabled)[
+        Number(handle.dataset.depth)
+      ];
+      if (!info) return;
+      const { vanishing, distance } = objectScene(current, perspective);
+      const k = depthScale(info.value, distance);
+      const px = 1 / store.view.zoom;
+      const at = depthHandle(info.box, vanishing, k, px, info.rank);
       if (!at) return;
       const toLocal = invert(objectMatrix(current));
       const pointer = applyMat(toLocal, point);
@@ -652,10 +657,12 @@ export function Canvas() {
         kind: "depth",
         id: current.id,
         key: nextKey(),
+        handle: info,
         corner: at.corner,
         vanishing,
         toLocal,
-        grab: k - scaleAlong(at.corner, vanishing, pointer),
+        start: k,
+        grab: scaleAlong(at.corner, vanishing, pointer),
       };
       return;
     }
@@ -794,14 +801,19 @@ export function Canvas() {
       case "depth": {
         const pointer = applyMat(d.toLocal, point);
         const k = Math.min(
-          1,
+          // copies towards the viewer (typed in the panel) soon pass the viewer
+          // and vanish, so the handle never moves them further that way
+          Math.max(1, d.start),
           Math.max(
             MIN_DEPTH_SCALE,
-            scaleAlong(d.corner, d.vanishing, pointer) + d.grab,
+            d.start + scaleAlong(d.corner, d.vanishing, pointer) - d.grab,
           ),
         );
-        const { distance } = store.doc.perspective;
-        store.setDepth(d.id, Math.round(depthForScale(k, distance)), d.key);
+        const { modifierId, key } = d.handle;
+        const depth = Math.round(
+          depthForScale(k, store.doc.perspective.distance),
+        );
+        store.setDepth(d.id, modifierId, key, depth, d.key);
         break;
       }
       case "rotate": {
@@ -958,9 +970,7 @@ export function Canvas() {
                 key={o.id}
                 object={o}
                 zoom={view.zoom}
-                perspective={
-                  usesScene(o.modifiers) ? doc.perspective : undefined
-                }
+                perspective={doc.perspective}
               />
             ),
         )}

@@ -147,7 +147,8 @@ function ModifierField({
   params: Params;
   onChange(value: ParamValue): void;
 }) {
-  if (field.visible && !field.visible(params)) return null;
+  const perspective = useStore((s) => s.doc.perspective.enabled);
+  if (field.visible && !field.visible(params, { perspective })) return null;
   const value = params[field.key];
   switch (field.type) {
     case "number":
