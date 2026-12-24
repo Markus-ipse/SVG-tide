@@ -1,4 +1,5 @@
 import { array } from "./array";
+import { extrude } from "./extrude";
 import { mirror } from "./mirror";
 import { radial } from "./radial";
 import { roughen } from "./roughen";
@@ -14,6 +15,7 @@ export const MODIFIERS: ModifierDef<any>[] = [
   array,
   radial,
   transform,
+  extrude,
   roundCorners,
   wave,
   roughen,

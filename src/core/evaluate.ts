@@ -1,7 +1,9 @@
 import { ModifierDef, getModifier } from "../modifiers";
-import { Doc, ModifierInstance, SceneObject } from "./document";
+import { shadeColor } from "./color";
+import { Doc, ModifierInstance, SceneObject, Style } from "./document";
 import { buildFilter, filterMarkup, FilterSpec } from "../effects/filter";
-import { Geometry, bboxCenter, bounds, pathData } from "./geometry";
+import { Geometry, Piece, bboxCenter, bounds, pathData } from "./geometry";
+import { Perspective, Scene, sceneFor } from "./perspective";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
 import {
@@ -31,6 +33,7 @@ function run(
   modifiers: ActiveModifier[],
   end: number,
   offset: number,
+  scene?: Scene,
 ): { geometry: Geometry; copies: number } {
   let geometry = shapeToGeometry(shape, offset);
   let copies = 1;
@@ -38,10 +41,11 @@ function run(
     const { def, params } = modifiers[i];
     const before = copies;
     let highest = 0;
-    geometry = def.apply(geometry, params, (j: number) => {
+    const copy = (j: number) => {
       highest = Math.max(highest, j);
-      return run(shape, modifiers, i, offset + j * before).geometry;
-    });
+      return run(shape, modifiers, i, offset + j * before, scene).geometry;
+    };
+    geometry = def.apply(geometry, params, copy, scene);
     copies = before * (highest + 1);
   }
   return { geometry, copies };
@@ -49,21 +53,26 @@ function run(
 
 /**
  * Run a modifier stack over a base shape. Disabled and unknown modifiers are
- * skipped. The result is in the object's local coordinate space.
+ * skipped. The result is in the object's local coordinate space. `scene` is
+ * the document's perspective (see `objectScene`); without it, modifiers that
+ * need a vanishing point do nothing.
  */
 export function evaluateStack(
   shape: Shape,
   modifiers: ModifierInstance[],
+  scene?: Scene,
 ): Geometry {
   const active: ActiveModifier[] = [];
   for (const m of modifiers) {
     const def = m.enabled ? getModifier(m.type) : undefined;
     if (def) active.push({ def, params: m.params });
   }
-  if (isNumbered(shape)) return run(shape, active, active.length, 0).geometry;
+  if (isNumbered(shape))
+    return run(shape, active, active.length, 0, scene).geometry;
   // nothing differs between copies: duplicators reuse their input
   let geometry = shapeToGeometry(shape);
-  for (const { def, params } of active) geometry = def.apply(geometry, params);
+  for (const { def, params } of active)
+    geometry = def.apply(geometry, params, undefined, scene);
   return geometry;
 }
 
@@ -71,6 +80,33 @@ export function evaluateStack(
 export const objectMatrix = (
   o: Pick<SceneObject, "x" | "y" | "rotation">,
 ): Mat => compose(translation(o.x, o.y), rotation(toRadians(o.rotation)));
+
+/** The document's perspective in the object's local space. */
+export const objectScene = (
+  o: Pick<SceneObject, "x" | "y" | "rotation">,
+  perspective: Perspective,
+): Scene => sceneFor(perspective, objectMatrix(o), toRadians(o.rotation));
+
+/** Whether moving the object or the vanishing point changes its geometry. */
+export const usesScene = (modifiers: ModifierInstance[]) =>
+  modifiers.some((m) => m.enabled && getModifier(m.type)?.usesScene);
+
+/**
+ * How one piece is painted when it differs from the rest of the object: a
+ * shaded side gets its own fill. Without an outline it also gets a hairline in
+ * that colour, or the background would shine through between adjacent sides.
+ */
+export function piecePaint(
+  piece: Piece,
+  { fill, stroke }: Pick<Style, "fill" | "stroke">,
+): { fill?: string; stroke?: string; strokeWidth?: number } {
+  const side = piece[0]?.side;
+  if (!side || !fill) return {};
+  const shaded = shadeColor(fill, side);
+  return stroke
+    ? { fill: shaded }
+    : { fill: shaded, stroke: shaded, strokeWidth: 0.5 };
+}
 
 /** Canvas position of the centre of the object's base shape. */
 export const objectCenter = (o: SceneObject): Vec =>
@@ -137,7 +173,11 @@ export function exportSvg(doc: Doc): string {
   const visible = doc.objects
     .filter((o) => o.visible)
     .map((o) => {
-      const geometry = evaluateStack(o.shape, o.modifiers);
+      const geometry = evaluateStack(
+        o.shape,
+        o.modifiers,
+        objectScene(o, doc.perspective),
+      );
       const filter = objectFilter(o, geometry);
       const filterId = filter ? `effects-${++filterCount}` : null;
       return { o, geometry, filter, filterId };
@@ -169,7 +209,15 @@ export function exportSvg(doc: Doc): string {
     if (transform) attrs.push(`transform="${transform}"`);
     lines.push(`  <g ${attrs.join(" ")}>`);
     for (const piece of geometry) {
-      lines.push(`    <path d="${pathData(piece)}"/>`);
+      const paint = piecePaint(piece, o.style);
+      const own = [
+        paint.fill && ` fill="${escapeXml(paint.fill)}"`,
+        paint.stroke &&
+          ` stroke="${escapeXml(paint.stroke)}" stroke-width="${paint.strokeWidth}" stroke-linejoin="round"`,
+      ];
+      lines.push(
+        `    <path d="${pathData(piece)}"${own.filter(Boolean).join("")}/>`,
+      );
     }
     lines.push(`  </g>`);
   }

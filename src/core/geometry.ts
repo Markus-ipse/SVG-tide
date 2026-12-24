@@ -16,6 +16,16 @@ export interface Subpath {
   start: Vec;
   segments: Segment[];
   closed: boolean;
+  /** Set on the sides of an extruded shape. A piece takes it from its first subpath. */
+  side?: SideShade;
+}
+
+/** How the fill of a side differs from the object's own. */
+export interface SideShade {
+  /** Strength of the shading, 0–1. */
+  amount: number;
+  /** How much the side faces the light: -1 = away from it, 1 = straight at it. */
+  light: number;
 }
 
 export type Piece = Subpath[];
@@ -37,7 +47,7 @@ export const bboxCenter = (b: BBox): Vec => ({
 
 export function mapSubpath(sub: Subpath, fn: (p: Vec) => Vec): Subpath {
   return {
-    closed: sub.closed,
+    ...sub,
     start: fn(sub.start),
     segments: sub.segments.map((s) =>
       s.type === "L"
@@ -134,6 +144,26 @@ export function bounds(geometry: Geometry): BBox {
   }
   if (box.minX === Infinity) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   return box;
+}
+
+/** Split a cubic in two at `t`. */
+export function splitCubic(
+  p0: Vec,
+  c1: Vec,
+  c2: Vec,
+  p3: Vec,
+  t: number,
+): [Extract<Segment, { type: "C" }>, Extract<Segment, { type: "C" }>] {
+  const a = lerp(p0, c1, t);
+  const b = lerp(c1, c2, t);
+  const c = lerp(c2, p3, t);
+  const d = lerp(a, b, t);
+  const e = lerp(b, c, t);
+  const mid = lerp(d, e, t);
+  return [
+    { type: "C", c1: a, c2: d, to: mid },
+    { type: "C", c1: e, c2: c, to: p3 },
+  ];
 }
 
 function segmentLength(from: Vec, seg: Segment): number {

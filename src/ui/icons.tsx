@@ -66,6 +66,14 @@ export const TOOL_ICONS: Record<Tool, ReactNode> = {
   ),
 };
 
+/** Lines meeting at a point on the horizon. */
+export const PERSPECTIVE_ICON = icon(
+  <>
+    <path d="M2 6.500h16M10 6.500L2.500 15M10 6.500L17.500 15M10 6.500L7 16.500M10 6.500L13 16.500" />
+    <circle cx="10" cy="6.500" r="2" fill="currentColor" stroke="none" />
+  </>,
+);
+
 export const MODIFIER_ICONS: Record<string, ReactNode> = {
   mirror: icon(
     <>
@@ -94,6 +102,12 @@ export const MODIFIER_ICONS: Record<string, ReactNode> = {
   transform: icon(
     <>
       <path d="M10 3v14M3 10h14M10 3L8 5M10 3l2 2M10 17l-2-2M10 17l2-2M3 10l2-2M3 10l2 2M17 10l-2-2M17 10l-2 2" />
+    </>,
+  ),
+  extrude: icon(
+    <>
+      <path d="M8 4h8.500v7.500L12 16.500M16.500 4L12 8M8 4L3 8" />
+      <rect x="3" y="8" width="9" height="8.500" fill="currentColor" />
     </>,
   ),
   roundCorners: icon(

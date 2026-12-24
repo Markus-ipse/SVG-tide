@@ -9,11 +9,12 @@ import {
   emptyDoc,
   parseDoc,
 } from "../core/document";
-import { evaluateStack } from "../core/evaluate";
+import { evaluateStack, objectScene } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
+import { MAX_DEPTH, extrude } from "../modifiers/extrude";
 import { getEffect } from "../effects";
 
 /** The two per-object lists that share one panel UI. */
@@ -81,7 +82,12 @@ interface State {
   duplicateObject(id: string): void;
   moveObject(from: number, to: number): void;
 
+  /** Show or hide the perspective guides, and snapping with them. */
+  togglePerspective(): void;
+
   addModifier(objectId: string, type: string): void;
+  /** Set the depth of the object's Extrude modifier, adding one if needed. */
+  setDepth(objectId: string, depth: number, key?: string): void;
   addEffect(objectId: string, type: string): void;
   /** Edit one modifier or effect; `list` says which list it is in. */
   updateItem(
@@ -114,6 +120,12 @@ function loadInitialDoc(): Doc {
 }
 
 const find = (doc: Doc, id: string) => doc.objects.find((o) => o.id === id);
+
+/** The modifier the depth handle on the canvas controls. */
+export const findExtrude = (o: SceneObject) =>
+  o.modifiers.find((m) => m.enabled && m.type === extrude.type);
+
+const NO_BOUNDS = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
 const move = <T>(list: T[], from: number, to: number) => {
   if (
@@ -282,11 +294,45 @@ export const useStore = create<State>((set, get) => ({
     get().change((doc) => move(doc.objects, from, to));
   },
 
+  togglePerspective() {
+    get().change((doc) => {
+      doc.perspective.enabled = !doc.perspective.enabled;
+    });
+  },
+
+  setDepth(objectId, depth, key) {
+    depth = Math.min(MAX_DEPTH, depth);
+    get().updateObject(
+      objectId,
+      (o) => {
+        const existing = findExtrude(o);
+        if (existing) existing.params.depth = depth;
+        else if (depth > 0)
+          o.modifiers.push({
+            id: createId(),
+            type: extrude.type,
+            name: extrude.label,
+            enabled: true,
+            expanded: true,
+            params: { ...extrude.defaults(NO_BOUNDS), depth },
+          });
+      },
+      key,
+    );
+  },
+
   addModifier(objectId, type) {
     const def = getModifier(type);
-    const object = find(get().doc, objectId);
+    const { doc } = get();
+    const object = find(doc, objectId);
     if (!def || !object) return;
-    const incoming = bounds(evaluateStack(object.shape, object.modifiers));
+    const incoming = bounds(
+      evaluateStack(
+        object.shape,
+        object.modifiers,
+        objectScene(object, doc.perspective),
+      ),
+    );
     get().updateObject(objectId, (o) => {
       o.modifiers.push({
         id: createId(),
@@ -349,13 +395,17 @@ export const useStore = create<State>((set, get) => ({
   },
 
   applyModifier(objectId, modifierId) {
+    const { perspective } = get().doc;
     get().updateObject(objectId, (o) => {
       const index = o.modifiers.findIndex((m) => m.id === modifierId);
       if (index < 0) return;
       // without its font a text has no outlines yet; baking would erase it
       if (o.shape.kind === "text" && !getFont(o.shape.font)) return;
       const baked = o.modifiers.slice(0, index + 1);
-      o.shape = { kind: "path", pieces: evaluateStack(o.shape, baked) };
+      o.shape = {
+        kind: "path",
+        pieces: evaluateStack(o.shape, baked, objectScene(o, perspective)),
+      };
       // disabled modifiers above were not baked in, so they stay
       o.modifiers = [
         ...baked.filter((m) => !m.enabled && m.id !== modifierId),

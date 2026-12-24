@@ -18,6 +18,18 @@ import {
 import { bboxCenter, bboxWidth, pointCount } from "./geometry";
 import { budgetSpacing, MAX_POINTS } from "../modifiers/types";
 import { MAX_FILTER_PAD } from "../effects/filter";
+import { shadeColor } from "./color";
+import {
+  Perspective,
+  Scene,
+  defaultPerspective,
+  depthForScale,
+  depthHandle,
+  depthScale,
+  scaleAlong,
+  snapToPerspective,
+} from "./perspective";
+import { Vec, cross, distance, sub } from "./vec";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -656,5 +668,289 @@ describe("curves and editable paths", () => {
     expect(s.closed).toBe(false); // two points can't enclose anything
     expect(s.smoothness).toBe(2);
     expect(s.points[0].corner).toBe(false);
+  });
+});
+
+describe("perspective", () => {
+  const scene = (x: number, y: number, viewDistance = 100): Scene => ({
+    vanishing: { x, y },
+    distance: viewDistance,
+    rotation: 0,
+  });
+  // depth 100 at view distance 100: the far side is half as big
+  const extruded = (shape: Shape, at: Scene, params = {}) =>
+    evaluateStack(shape, [mod("extrude", { depth: 100, ...params })], at);
+  /** Distance from `v` to the endless line through a and b. */
+  const offLine = (v: Vec, a: Vec, b: Vec) =>
+    Math.abs(cross(sub(b, a), sub(v, a))) / distance(a, b);
+  const persp: Perspective = {
+    ...defaultPerspective(800, 600),
+    enabled: true,
+    x: 400,
+    y: 200,
+  };
+
+  it("extrudes a box towards the vanishing point, showing only visible sides", () => {
+    const at = scene(300, -100); // up and to the right of the 100 × 50 box
+    const out = extruded(rect, at);
+    expect(out).toHaveLength(3); // top, right, front
+    expect(out[2]).toEqual(shapeToGeometry(rect)[0]); // the front goes on top
+    const d = out.map(pathData);
+    expect(d).toContain("M0 0L100 0L200 -50L150 -50Z");
+    expect(d).toContain("M100 0L100 50L200 -25L200 -50Z");
+    for (const [side] of out.slice(0, 2)) {
+      const [, to, back] = [side.start, ...side.segments.map((s) => s.to)];
+      expect(offLine(at.vanishing, to, back)).toBeLessThan(1e-9);
+      expect(side.side!.amount).toBeGreaterThan(0);
+    }
+  });
+
+  it("shows no sides when the vanishing point is behind the front", () => {
+    expect(extruded(rect, scene(50, 25))).toHaveLength(1);
+  });
+
+  it("shows the inside when the front is open, like a room", () => {
+    const out = extruded(rect, scene(50, 25), { open: true });
+    expect(out).toHaveLength(5); // back wall, then the four sides
+    expect(bounds([out[0]])).toEqual({
+      minX: 25,
+      minY: 12.5,
+      maxX: 75,
+      maxY: 37.5,
+    });
+    const light = out.slice(1).map(([s]) => s.side!.light);
+    const floor = out.slice(1).findIndex((p) => bounds([p]).minY >= 37.5);
+    expect(light[floor]).toBe(Math.max(...light)); // lit from above
+  });
+
+  it("gives a cylinder one smooth side that ends at its silhouette", () => {
+    const at = scene(400, 60);
+    const circle: Shape = { kind: "ellipse", cx: 0, cy: 0, rx: 50, ry: 50 };
+    const out = extruded(circle, at);
+    expect(out).toHaveLength(2);
+    const [side] = out[0];
+    // the edge from the front to the back is a tangent of the circle
+    const line = side.segments.findIndex((s) => s.type === "L");
+    const from = side.segments[line - 1].to;
+    const to = side.segments[line].to;
+    expect(offLine(at.vanishing, from, to)).toBeLessThan(1e-6);
+    expect(offLine({ x: 0, y: 0 }, from, to)).toBeCloseTo(50, 1);
+  });
+
+  it("shows the inside of holes, whichever way the outline is drawn", () => {
+    const ring = (flip: 1 | -1): Shape => {
+      const square = (r: number, dir: number) => {
+        const points = [
+          { x: -r, y: -r * dir },
+          { x: r, y: -r * dir },
+          { x: r, y: r * dir },
+          { x: -r, y: r * dir },
+        ];
+        return {
+          start: points[0],
+          segments: points.slice(1).map((to) => ({ type: "L" as const, to })),
+          closed: true,
+        };
+      };
+      return { kind: "path", pieces: [[square(50, flip), square(20, -flip)]] };
+    };
+    for (const flip of [1, -1] as const) {
+      // straight to the right: the outer right side, and all of the hole's
+      // sides but the right one
+      const out = extruded(ring(flip), scene(500, 0));
+      expect(out).toHaveLength(5);
+      const lefts = out
+        .slice(0, 4)
+        .map((p) => bounds([p]).minX)
+        .sort((a, b) => a - b);
+      expect(lefts).toEqual([-20, -20, -20, 50]);
+    }
+  });
+
+  it("paints a nearer side over a farther one, however long it is", () => {
+    // seen from the vanishing point the long bar is in front of the small one,
+    // though the middle of the long bar is further away
+    const bar = (x: number, y: number, w: number, h: number) => ({
+      start: { x, y },
+      segments: [
+        { type: "L" as const, to: { x: x + w, y } },
+        { type: "L" as const, to: { x: x + w, y: y + h } },
+        { type: "L" as const, to: { x, y: y + h } },
+      ],
+      closed: true,
+    });
+    const small = bar(1, -310, 50, 10);
+    const long = bar(1, -110, 1000, 10);
+    for (const pieces of [
+      [[small], [long]],
+      [[long], [small]],
+    ]) {
+      const out = extruded({ kind: "path", pieces }, scene(0, 0));
+      const undersides = out
+        .slice(0, -2)
+        .map((p) => bounds([p]))
+        .filter((b) => b.maxX - b.minX > 45);
+      expect(undersides.map((b) => b.minY)).toEqual([-300, -100]);
+    }
+  });
+
+  it("extrudes an open line into a sheet", () => {
+    const line: Shape = {
+      kind: "path",
+      pieces: [
+        [
+          {
+            start: { x: 0, y: 0 },
+            segments: [{ type: "L", to: { x: 100, y: 0 } }],
+            closed: false,
+          },
+        ],
+      ],
+    };
+    // seen from above or below, but not edge-on
+    expect(extruded(line, scene(50, -80))).toHaveLength(2);
+    expect(extruded(line, scene(50, 80))).toHaveLength(2);
+    expect(extruded(line, scene(500, 0))).toHaveLength(1);
+  });
+
+  it("follows the document's vanishing point when an object moves or turns", () => {
+    const load = (o: object, perspective = {}) =>
+      parseDoc({
+        perspective: { x: 400, y: 200, ...perspective },
+        objects: [
+          { shape: rect, modifiers: [{ type: "extrude" }], x: 0, ...o },
+        ],
+      })!;
+    const paths = (doc: ReturnType<typeof load>) =>
+      exportSvg(doc).match(/<path /g)!.length;
+    expect(paths(load({}))).toBe(3); // down and to the right of the box
+    expect(paths(load({ x: 350, y: 175 }))).toBe(1); // right behind it
+    // on its side, level with the point: only the right side is in view
+    expect(paths(load({ rotation: 90, y: 150 }))).toBe(2);
+    // moving the point instead of the object gives the same drawing
+    const strip = (svg: string) => svg.replace(/ transform="[^"]*"/, "");
+    expect(strip(exportSvg(load({ x: 60 })))).toBe(
+      strip(exportSvg(load({}, { x: 340 }))),
+    );
+  });
+
+  it("does nothing without a scene or depth, and stays within limits", () => {
+    const m = mod("extrude");
+    expect(evaluateStack(rect, [m])).toHaveLength(1);
+    expect(extruded(rect, scene(300, -100), { depth: 0 })).toHaveLength(1);
+    const text = newText("W".repeat(2000));
+    const stack = Array.from({ length: 6 }, () => mod("extrude"));
+    const out = evaluateStack(text, stack, scene(300, -500));
+    expect(pointCount(out)).toBeLessThanOrEqual(MAX_POINTS);
+  });
+
+  it("keeps the shaded sides through other modifiers, Apply and a save", () => {
+    const at = scene(300, -100);
+    for (const def of MODIFIERS) {
+      const out = evaluateStack(rect, [mod("extrude"), mod(def.type)], at);
+      expect(
+        out.some(([s]) => s.side),
+        def.type,
+      ).toBe(true);
+    }
+    const applied = { kind: "path", pieces: extruded(rect, at) };
+    const doc = parseDoc({
+      objects: [
+        { shape: applied, style: { fill: "#38bdf8", stroke: "#000000" } },
+      ],
+    })!;
+    expect(doc.objects[0].shape).toEqual(applied);
+    // front: the object's fill; top and right: darker shades of their own
+    const fills = exportSvg(doc).match(/<path [^>]*fill="[^"]+"/g)!;
+    expect(new Set(fills).size).toBe(2);
+  });
+
+  it("shades light and dark fills with the bright side towards the light", () => {
+    const side = (light: number) => ({ amount: 0.5, light });
+    expect(shadeColor("#ffffff", side(0))).toBe("#808080");
+    expect(shadeColor("#000000", side(0))).toBe("#808080");
+    for (const fill of ["#ffffff", "#000000"])
+      expect(shadeColor(fill, side(1)) > shadeColor(fill, side(-1))).toBe(true);
+    expect(shadeColor("tomato", side(0))).toBe("tomato");
+  });
+
+  it("gives both loops of a self-crossing outline their visible sides", () => {
+    // a bow tie: the loops are drawn in opposite directions
+    const points = [
+      { x: 0, y: 0 },
+      { x: 100, y: 100 },
+      { x: 100, y: 0 },
+      { x: 0, y: 100 },
+    ];
+    const tie: Shape = {
+      kind: "spline",
+      points: points.map((p) => ({ ...p, corner: true })),
+      closed: true,
+      smoothness: 1,
+    };
+    // from above, the notch is in view as two slopes, the outer sides are not
+    const out = extruded(tie, scene(50, -500));
+    expect(out).toHaveLength(3);
+    const boxes = out.slice(0, 2).map((p) => bounds([p]));
+    expect(boxes.map((b) => b.minX).sort((a, b) => a - b)).toEqual([0, 50]);
+    expect(boxes.every((b) => Math.abs(b.maxY - 50) < 1e-9)).toBe(true);
+  });
+
+  it("snaps a line to horizontal, vertical or the vanishing point", () => {
+    const from = [{ x: 100, y: 500 }];
+    const snapped = (x: number, y: number, force = false) =>
+      snapToPerspective(persp, { x, y }, { from, tolerance: 8, force })?.point;
+    expect(snapped(300, 505)).toEqual({ x: 300, y: 500 });
+    expect(snapped(95, 300)).toEqual({ x: 100, y: 300 });
+    expect(snapped(300.4, 505.2)).toEqual({ x: 300, y: 500 }); // whole units
+    const p = snapped(255, 351)!; // roughly 45° up, towards (400, 200)
+    expect(offLine(persp, from[0], p)).toBeLessThan(1e-9);
+    expect(distance(p, { x: 255, y: 351 })).toBeLessThan(8);
+    expect(snapped(200, 460)).toBeUndefined(); // near nothing
+    expect(snapped(200, 460, true)).toBeDefined(); // Shift: always
+  });
+
+  it("finds the corner that closes a shape on the floor", () => {
+    // front edge from a to b, right edge towards the vanishing point to c; the
+    // last corner is level with c and on the line from a
+    const a = { x: 300, y: 500 };
+    const b = { x: 500, y: 500 };
+    const c = { x: 450, y: 350 };
+    const hit = snapToPerspective(
+      persp,
+      { x: 354, y: 353 },
+      { from: [c], align: [a, b], tolerance: 8 },
+    )!;
+    expect(hit.point.x).toBeCloseTo(350, 6);
+    expect(hit.point.y).toBeCloseTo(350, 6);
+    expect(hit.guides).toHaveLength(2);
+  });
+
+  it("maps the depth handle to depth and back", () => {
+    const box = shapeBounds(rect);
+    const v = { x: 400, y: -200 };
+    const k = depthScale(300, 800);
+    const handle = depthHandle(box, v, k, 1)!;
+    expect(handle.corner).toEqual({ x: 100, y: 0 }); // nearest the point
+    expect(scaleAlong(handle.corner, v, handle.back)).toBeCloseTo(k, 9);
+    expect(depthForScale(k, 800)).toBeCloseTo(300, 9);
+    const point = { minX: 5, minY: 5, maxX: 5, maxY: 5 };
+    expect(depthHandle(point, { x: 5, y: 5 }, 1, 1)).toBeNull();
+  });
+
+  it("loads the perspective, with defaults for older documents", () => {
+    expect(parseDoc({ objects: [] })!.perspective).toEqual(
+      defaultPerspective(800, 600),
+    );
+    const { perspective } = parseDoc({
+      objects: [],
+      perspective: { enabled: true, x: -50, y: "top", distance: -5 },
+    })!;
+    expect(perspective).toEqual({
+      enabled: true,
+      x: -50,
+      y: 240,
+      distance: 10,
+    });
   });
 });

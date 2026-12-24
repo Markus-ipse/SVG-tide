@@ -12,6 +12,7 @@ import { emptyDoc, parseDoc } from "../core/document";
 import { exportSvg } from "../core/evaluate";
 import { useStore } from "../state/store";
 import { IconButton } from "./fields";
+import { PERSPECTIVE_ICON } from "./icons";
 
 function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -28,6 +29,7 @@ export function TopBar() {
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
   const zoom = useStore((s) => s.view.zoom);
+  const perspective = useStore((s) => s.doc.perspective.enabled);
   const fileInput = useRef<HTMLInputElement>(null);
   const store = useStore.getState;
 
@@ -79,6 +81,14 @@ export function TopBar() {
       </button>
       <IconButton title="Zoom in" onClick={() => store().zoomBy(1.25)}>
         <PlusIcon />
+      </IconButton>
+      <Divider />
+      <IconButton
+        title="Perspective guides (H)"
+        active={perspective}
+        onClick={() => store().togglePerspective()}
+      >
+        {PERSPECTIVE_ICON}
       </IconButton>
 
       <span className="flex-1" />

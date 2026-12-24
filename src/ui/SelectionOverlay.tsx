@@ -1,9 +1,11 @@
 import { SceneObject } from "../core/document";
-import { objectTransformAttr } from "../core/evaluate";
+import { objectScene, objectTransformAttr } from "../core/evaluate";
 import { pathData } from "../core/geometry";
+import { depthHandle, depthScale } from "../core/perspective";
 import { shapeBounds, shapeToGeometry } from "../core/shapes";
 import { getModifier } from "../modifiers";
-import { useStore } from "../state/store";
+import { findExtrude, useStore } from "../state/store";
+import { PERSPECTIVE } from "./PerspectiveGuides";
 
 const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
@@ -45,6 +47,18 @@ export function SelectionOverlay({
   };
   const midX = (box.minX + box.maxX) / 2;
   const midY = (box.minY + box.maxY) / 2;
+  const perspective = useStore((s) => s.doc.perspective);
+  const extruded = findExtrude(object);
+  const scene = objectScene(object, perspective);
+  const depth =
+    perspective.enabled || extruded
+      ? depthHandle(
+          shapeBox,
+          scene.vanishing,
+          depthScale(Number(extruded?.params.depth ?? 0), scene.distance),
+          px,
+        )
+      : null;
   const outline = shapeToGeometry(object.shape).map(pathData).join("");
 
   return (
@@ -137,6 +151,38 @@ export function SelectionOverlay({
             </g>
           );
         })}
+
+      {depth && (
+        <g>
+          <line
+            x1={depth.corner.x}
+            y1={depth.corner.y}
+            x2={scene.vanishing.x}
+            y2={scene.vanishing.y}
+            stroke={PERSPECTIVE}
+            strokeWidth={1.25 * px}
+            strokeDasharray={`${5 * px} ${4 * px}`}
+            pointerEvents="none"
+          />
+          <g data-handle="depth" style={{ cursor: "move" }}>
+            <title>Depth: pull towards the vanishing point</title>
+            <circle
+              cx={depth.at.x}
+              cy={depth.at.y}
+              r={11 * px}
+              fill="transparent"
+            />
+            <circle
+              cx={depth.at.x}
+              cy={depth.at.y}
+              r={5.5 * px}
+              fill={PERSPECTIVE}
+              stroke="#fff"
+              strokeWidth={1.5 * px}
+            />
+          </g>
+        </g>
+      )}
 
       {/* modifier gizmos, on top so they stay reachable */}
       {object.modifiers.map((m) => {

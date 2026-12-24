@@ -14,10 +14,23 @@ import {
   objectCenter,
   objectFilter,
   objectMatrix,
+  objectScene,
   objectTransformAttr,
+  piecePaint,
   rotateAboutCenter,
+  usesScene,
 } from "../core/evaluate";
 import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
+import {
+  GuideLine,
+  Perspective,
+  SnapOptions,
+  depthForScale,
+  depthHandle,
+  depthScale,
+  scaleAlong,
+  snapToPerspective,
+} from "../core/perspective";
 import { createId } from "../core/random";
 import { Shape, resizeShape, shapeBounds } from "../core/shapes";
 import {
@@ -29,7 +42,8 @@ import {
 import { newText } from "../core/text";
 import { Mat, Vec, applyMat, distance, invert, toDegrees } from "../core/vec";
 import { getModifier } from "../modifiers";
-import { Tool, useStore } from "../state/store";
+import { Tool, findExtrude, useStore } from "../state/store";
+import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
 import { SelectionOverlay } from "./SelectionOverlay";
 import { focusTextField } from "./focus";
 
@@ -64,6 +78,17 @@ type Drag =
     }
   | { kind: "gizmo"; id: string; modifierId: string; key: string; toLocal: Mat }
   | { kind: "point"; id: string; index: number; key: string; toLocal: Mat }
+  | { kind: "vanishing"; key: string; start: Vec; x: number; y: number }
+  | {
+      kind: "depth";
+      id: string;
+      key: string;
+      corner: Vec;
+      vanishing: Vec;
+      toLocal: Mat;
+      /** Depth scale minus the pointer's at the start, so the depth doesn't jump. */
+      grab: number;
+    }
   | {
       kind: "create";
       id: string;
@@ -72,6 +97,9 @@ type Drag =
       start: Vec;
       screen: Vec;
     };
+
+/** The far end of the depth handle: the deepest an object can be pulled. */
+const MIN_DEPTH_SCALE = 0.02;
 
 const snap = (p: Vec): Vec => ({ x: Math.round(p.x), y: Math.round(p.y) });
 
@@ -194,19 +222,31 @@ function FilterView({ id, spec }: { id: string; spec: FilterSpec }) {
 const ObjectView = memo(function ObjectView({
   object,
   zoom,
+  perspective,
 }: {
   object: SceneObject;
   zoom: number;
+  /** Only passed when a modifier needs it, so other objects don't re-evaluate. */
+  perspective?: Perspective;
 }) {
+  const { x, y, rotation, style } = object;
+  const scene = useMemo(
+    () => perspective && objectScene({ x, y, rotation }, perspective),
+    [perspective, x, y, rotation],
+  );
   const geometry = useMemo(
-    () => evaluateStack(object.shape, object.modifiers),
-    [object.shape, object.modifiers],
+    () => evaluateStack(object.shape, object.modifiers, scene),
+    [object.shape, object.modifiers, scene],
   );
   const pieces = useMemo(
-    () => geometry.map((piece: Piece) => pathData(piece)),
-    [geometry],
+    () =>
+      geometry.map((piece: Piece) => ({
+        d: pathData(piece),
+        paint: piecePaint(piece, style),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [geometry, style.fill, style.stroke],
   );
-  const { style } = object;
   const filter = useMemo(
     () => objectFilter(object, geometry),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,13 +271,13 @@ const ObjectView = memo(function ObjectView({
         strokeLinecap="round"
         opacity={style.opacity}
       >
-        {pieces.map((d, i) => (
-          <path key={i} d={d} />
+        {pieces.map(({ d, paint }, i) => (
+          <path key={i} d={d} {...paint} />
         ))}
       </g>
       {/* generous invisible outline so thin and unfilled shapes are easy to grab */}
       <path
-        d={pieces.join("")}
+        d={pieces.map((p) => p.d).join("")}
         fill="none"
         stroke="transparent"
         strokeWidth={Math.max(style.stroke ? style.strokeWidth : 0, 10 / zoom)}
@@ -254,6 +294,9 @@ export function Canvas() {
   const [panning, setPanning] = useState(false);
   const [pen, setPen] = useState<Vec[]>([]);
   const [cursor, setCursor] = useState<Vec | null>(null);
+  const [guides, setGuides] = useState<GuideLine[]>([]);
+  /** The last Pen/Curve press, in screen pixels and milliseconds. */
+  const penPress = useRef({ x: 0, y: 0, time: -Infinity });
 
   const doc = useStore((s) => s.doc);
   const view = useStore((s) => s.view);
@@ -270,6 +313,35 @@ export function Canvas() {
       y: v.y + (e.clientY - rect.top) / v.zoom,
     };
   };
+
+  /**
+   * Where a point being drawn or dragged lands on the perspective guides, or
+   * null when they are off or too far away (Shift: always snap, Alt: never).
+   * Also shows the guides it landed on.
+   */
+  const aim = (
+    e: { shiftKey: boolean; altKey: boolean },
+    point: Vec,
+    from: Vec[],
+    align: SnapOptions["align"] = [],
+  ): Vec | null => {
+    const { doc, view } = useStore.getState();
+    const hit =
+      doc.perspective.enabled && !e.altKey
+        ? snapToPerspective(doc.perspective, point, {
+            from,
+            align,
+            tolerance: 8 / view.zoom,
+            force: e.shiftKey,
+          })
+        : null;
+    setGuides(hit?.guides ?? []);
+    return hit?.point ?? null;
+  };
+
+  /** Aim the next Pen/Curve point: along the last one, in line with the rest. */
+  const aimPen = (e: { shiftKey: boolean; altKey: boolean }, point: Vec) =>
+    aim(e, point, pen.slice(-1), pen.slice(0, -1));
 
   // Track the viewport size and frame the artboard on first layout.
   useEffect(() => {
@@ -398,7 +470,10 @@ export function Canvas() {
   const penRef = useRef({ pen, finishPen });
   penRef.current = { pen, finishPen };
 
-  useEffect(() => setPen([]), [tool]);
+  useEffect(() => {
+    setPen([]);
+    setGuides([]);
+  }, [tool]);
 
   useEffect(() => {
     const isTyping = (e: KeyboardEvent) =>
@@ -455,14 +530,22 @@ export function Canvas() {
 
     if (isPointTool(store.tool)) {
       const first = pen[0];
+      // the second press of a double-click adds nothing: snapped from the point
+      // the first one placed, it would land somewhere else
+      const last = penPress.current;
+      const again =
+        pen.length > 0 &&
+        e.timeStamp - last.time < 500 &&
+        Math.hypot(e.clientX - last.x, e.clientY - last.y) < 4;
+      penPress.current = { x: e.clientX, y: e.clientY, time: e.timeStamp };
       if (
         pen.length >= 2 &&
         first &&
         distance(first, point) < 10 / store.view.zoom
       ) {
         finishPen(pen, true);
-      } else if (pen.length < MAX_SPLINE_POINTS) {
-        setPen([...pen, point]);
+      } else if (pen.length < MAX_SPLINE_POINTS && !again) {
+        setPen([...pen, aimPen(e, toCanvas(e)) ?? point]);
       }
       return;
     }
@@ -516,6 +599,12 @@ export function Canvas() {
       return;
     }
 
+    if (target.closest("[data-vanishing]")) {
+      const { x, y } = store.doc.perspective;
+      drag.current = { kind: "vanishing", key: nextKey(), start: point, x, y };
+      return;
+    }
+
     const current = store.doc.objects.find((o) => o.id === store.selectedId);
     const handle = target.closest<SVGElement>("[data-handle]");
     const gizmo = target.closest<SVGElement>("[data-gizmo]");
@@ -540,6 +629,33 @@ export function Canvas() {
         modifierId: gizmo.dataset.gizmo!,
         key: nextKey(),
         toLocal: invert(objectMatrix(current)),
+      };
+      return;
+    }
+    if (current && handle?.dataset.handle === "depth") {
+      const { vanishing, distance } = objectScene(
+        current,
+        store.doc.perspective,
+      );
+      const depth = Number(findExtrude(current)?.params.depth ?? 0);
+      const k = depthScale(depth, distance);
+      const at = depthHandle(
+        shapeBounds(current.shape),
+        vanishing,
+        k,
+        1 / store.view.zoom,
+      );
+      if (!at) return;
+      const toLocal = invert(objectMatrix(current));
+      const pointer = applyMat(toLocal, point);
+      drag.current = {
+        kind: "depth",
+        id: current.id,
+        key: nextKey(),
+        corner: at.corner,
+        vanishing,
+        toLocal,
+        grab: k - scaleAlong(at.corner, vanishing, pointer),
       };
       return;
     }
@@ -606,7 +722,7 @@ export function Canvas() {
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const store = useStore.getState();
     const point = toCanvas(e);
-    if (isPointTool(store.tool)) setCursor(point);
+    if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
     const d = drag.current;
     if (!d) return;
 
@@ -662,6 +778,32 @@ export function Canvas() {
         );
         break;
       }
+      case "vanishing": {
+        let dx = point.x - d.start.x;
+        let dy = point.y - d.start.y;
+        if (e.shiftKey) {
+          if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        store.change((doc) => {
+          doc.perspective.x = Math.round(d.x + dx);
+          doc.perspective.y = Math.round(d.y + dy);
+        }, d.key);
+        break;
+      }
+      case "depth": {
+        const pointer = applyMat(d.toLocal, point);
+        const k = Math.min(
+          1,
+          Math.max(
+            MIN_DEPTH_SCALE,
+            scaleAlong(d.corner, d.vanishing, pointer) + d.grab,
+          ),
+        );
+        const { distance } = store.doc.perspective;
+        store.setDepth(d.id, Math.round(depthForScale(k, distance)), d.key);
+        break;
+      }
       case "rotate": {
         const angle = Math.atan2(point.y - d.center.y, point.x - d.center.x);
         let degrees = d.rotation + toDegrees(angle - d.startAngle);
@@ -671,7 +813,18 @@ export function Canvas() {
         break;
       }
       case "point": {
-        const local = snap(applyMat(d.toLocal, point));
+        const object = store.doc.objects.find((o) => o.id === d.id);
+        if (object?.shape.kind !== "spline") break;
+        // line up with the points on either side of the dragged one
+        const { points, closed } = object.shape;
+        const n = points.length;
+        const from = [d.index - 1, d.index + 1]
+          .filter((i) => closed || (i >= 0 && i < n))
+          .map((i) => applyMat(objectMatrix(object), points[(i + n) % n]));
+        const onGuide = aim(e, point, from);
+        const local = onGuide
+          ? applyMat(d.toLocal, onGuide)
+          : snap(applyMat(d.toLocal, point));
         store.updateObject(
           d.id,
           (o) => {
@@ -699,7 +852,16 @@ export function Canvas() {
         break;
       }
       case "create": {
-        const next = draggedShape(d.tool, d.start, snap(point), e.shiftKey);
+        // in perspective, Shift locks a line to the guides instead of 45° steps
+        const guided = d.tool === "line" && store.doc.perspective.enabled;
+        const next = guided
+          ? draggedShape(
+              d.tool,
+              d.start,
+              aim(e, point, [d.start]) ?? snap(point),
+              false,
+            )
+          : draggedShape(d.tool, d.start, snap(point), e.shiftKey);
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
       }
@@ -710,6 +872,7 @@ export function Canvas() {
     const d = drag.current;
     drag.current = null;
     setPanning(false);
+    if (d) setGuides([]);
     if (d?.kind !== "create") return;
     const store = useStore.getState();
     const made = store.doc.objects.find((o) => o.id === d.id);
@@ -790,9 +953,31 @@ export function Canvas() {
       >
         {doc.objects.map(
           (o) =>
-            o.visible && <ObjectView key={o.id} object={o} zoom={view.zoom} />,
+            o.visible && (
+              <ObjectView
+                key={o.id}
+                object={o}
+                zoom={view.zoom}
+                perspective={
+                  usesScene(o.modifiers) ? doc.perspective : undefined
+                }
+              />
+            ),
         )}
       </g>
+
+      {doc.perspective.enabled && (
+        <>
+          <PerspectiveGuides
+            perspective={doc.perspective}
+            width={doc.width}
+            height={doc.height}
+            zoom={view.zoom}
+            interactive={tool === "select" && !spaceDown}
+          />
+          <SnapGuides guides={guides} zoom={view.zoom} />
+        </>
+      )}
 
       {selected && selected.visible && tool === "select" && (
         <SelectionOverlay object={selected} zoom={view.zoom} />

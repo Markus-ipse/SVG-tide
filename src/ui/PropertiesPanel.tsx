@@ -1,6 +1,7 @@
 import { SceneObject } from "../core/document";
 import { rotateAboutCenter } from "../core/evaluate";
 import { pointCount } from "../core/geometry";
+import { MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE } from "../core/perspective";
 import { SHAPE_LABELS, Shape } from "../core/shapes";
 import { useSelectedObject, useStore } from "../state/store";
 import { FONTS, FontId } from "../core/fonts";
@@ -324,9 +325,62 @@ function DocumentFields() {
   );
 }
 
+function PerspectiveFields() {
+  const { enabled, x, y, distance } = useStore((s) => s.doc.perspective);
+  const change = useStore((s) => s.change);
+  return (
+    <Section title="Perspective">
+      <Toggle
+        label="Guides"
+        value={enabled}
+        onChange={() => useStore.getState().togglePerspective()}
+      />
+      {enabled && (
+        <>
+          <NumberField
+            label="Vanishing X"
+            value={x}
+            onChange={(v) =>
+              change((d) => void (d.perspective.x = v), "doc:vx")
+            }
+          />
+          <NumberField
+            label="Vanishing Y"
+            value={y}
+            onChange={(v) =>
+              change((d) => void (d.perspective.y = v), "doc:vy")
+            }
+          />
+          <NumberField
+            label="View distance"
+            value={distance}
+            min={MIN_VIEW_DISTANCE}
+            max={MAX_VIEW_DISTANCE}
+            step={5}
+            onChange={(v) =>
+              change((d) => void (d.perspective.distance = v), "doc:vd")
+            }
+          />
+        </>
+      )}
+      <p className="pt-2 text-xs leading-relaxed text-neutral-500">
+        {enabled
+          ? "Drag the blue point to move the vanishing point. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
+          : "Show a vanishing point to draw towards (H)."}
+      </p>
+    </Section>
+  );
+}
+
 export function PropertiesPanel() {
   const object = useSelectedObject();
-  if (!object) return <DocumentFields />;
+  if (!object)
+    return (
+      <>
+        <DocumentFields />
+        <PerspectiveFields />
+      </>
+    );
   const { id, style } = object;
   const update = (key: string, recipe: (o: SceneObject) => void) =>
     useStore.getState().updateObject(id, recipe, `${id}:${key}`);

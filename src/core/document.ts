@@ -4,6 +4,12 @@ import { getEffect } from "../effects";
 import { isHexColor } from "../effects/types";
 import { Piece, Segment, Subpath, pointCount } from "./geometry";
 import { DEFAULT_FONT, isFontId } from "./fonts";
+import {
+  MAX_VIEW_DISTANCE,
+  MIN_VIEW_DISTANCE,
+  Perspective,
+  defaultPerspective,
+} from "./perspective";
 import { createId } from "./random";
 import { MAX_TEXT_LENGTH } from "./text";
 import { MAX_SPLINE_POINTS, MIN_SPLINE_POINTS, SplinePoint } from "./spline";
@@ -53,6 +59,7 @@ export interface Doc {
   width: number;
   height: number;
   background: string | null;
+  perspective: Perspective;
   /** Back to front. */
   objects: SceneObject[];
 }
@@ -76,6 +83,7 @@ export const emptyDoc = (): Doc => ({
   width: 800,
   height: 600,
   background: "#ffffff",
+  perspective: defaultPerspective(800, 600),
   objects: [],
 });
 
@@ -117,7 +125,19 @@ function parseSubpath(v: unknown): Subpath | null {
       segments.push({ type: "C", c1, c2, to });
     } else return null;
   }
-  return { start, segments, closed: v.closed === true };
+  return {
+    start,
+    segments,
+    closed: v.closed === true,
+    ...(isRecord(v.side)
+      ? {
+          side: {
+            amount: finite(v.side.amount, 0, 0, 1),
+            light: finite(v.side.light, 0, -1, 1),
+          },
+        }
+      : {}),
+  };
 }
 
 function parseShape(v: unknown): Shape | null {
@@ -263,6 +283,26 @@ const parseEffect = (v: unknown) =>
     );
   });
 
+function parsePerspective(
+  v: unknown,
+  width: number,
+  height: number,
+): Perspective {
+  const base = defaultPerspective(width, height);
+  if (!isRecord(v)) return base;
+  return {
+    enabled: v.enabled === true,
+    x: finite(v.x, base.x),
+    y: finite(v.y, base.y),
+    distance: finite(
+      v.distance,
+      base.distance,
+      MIN_VIEW_DISTANCE,
+      MAX_VIEW_DISTANCE,
+    ),
+  };
+}
+
 /**
  * Rebuild a document from untrusted data (a project file or localStorage),
  * keeping only well-formed parts. Returns null if it is not a document at all.
@@ -310,10 +350,13 @@ export function parseDoc(value: unknown): Doc | null {
         .filter((e): e is EffectInstance => e !== null),
     });
   }
+  const width = Math.round(finite(value.width, 800, 1, 10000));
+  const height = Math.round(finite(value.height, 600, 1, 10000));
   return {
-    width: Math.round(finite(value.width, 800, 1, 10000)),
-    height: Math.round(finite(value.height, 600, 1, 10000)),
+    width,
+    height,
     background: color(value.background, "#ffffff"),
+    perspective: parsePerspective(value.perspective, width, height),
     objects,
   };
 }

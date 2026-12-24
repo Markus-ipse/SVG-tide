@@ -2,6 +2,7 @@ import { getModifier } from "../modifiers";
 import { Doc, ModifierInstance, SceneObject, Style } from "./document";
 import { evaluateStack } from "./evaluate";
 import { bounds } from "./geometry";
+import { defaultPerspective } from "./perspective";
 import { createId } from "./random";
 import { Shape } from "./shapes";
 
@@ -51,6 +52,7 @@ export function demoDoc(): Doc {
     width: 800,
     height: 600,
     background: "#ffffff",
+    perspective: defaultPerspective(800, 600),
     objects: [
       object(
         "Bars",

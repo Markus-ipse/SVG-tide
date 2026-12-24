@@ -23,9 +23,12 @@ export const roughen = defineModifier({
           const r = random() * p.amount;
           return { x: v.x + Math.cos(angle) * r, y: v.y + Math.sin(angle) * r };
         });
-        return p.smooth
-          ? smoothThrough(points, sub.closed)
-          : polyline(points, sub.closed);
+        return {
+          ...sub,
+          ...(p.smooth
+            ? smoothThrough(points, sub.closed)
+            : polyline(points, sub.closed)),
+        };
       }),
     );
   },

@@ -14,11 +14,22 @@ Live: https://markus-ipse.github.io/SVG-tide/
 | Array | Repeat along a relative and/or fixed offset, with per-copy rotation and scale |
 | Radial Array | Repeat around a center point; drag the center on the canvas |
 | Transform | Move, rotate and scale everything above it in the stack |
+| Extrude | Give the shape depth towards the document's vanishing point, with shaded sides; "Open front" shows the inside, like a room |
 | Round Corners | Soften corners between straight edges |
 | Wave | Bend the outline along a sine wave |
 | Roughen | Seeded random displacement for a hand-drawn look |
 
 Each modifier can be renamed, disabled, collapsed, duplicated, reordered by dragging, removed, or applied (baked into the shape together with the modifiers above it).
+
+## Drawing in perspective
+
+Press **H** (or the perspective button in the top bar) for one-point perspective: a horizon, a grid and a blue vanishing point you can drag anywhere, also outside the artboard.
+
+- **Depth**: select any shape, text included, and pull its blue handle towards the vanishing point. This adds an Extrude modifier, so the shape stays editable, and its visible sides update when you move the shape or the vanishing point.
+- **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely.
+- **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
+
+The guides are never exported. Hiding them keeps the depth of your shapes.
 
 ## Text and numbering
 

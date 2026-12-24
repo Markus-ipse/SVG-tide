@@ -1,4 +1,5 @@
 import { BBox, Geometry, geometryLength, pointCount } from "../core/geometry";
+import { Scene } from "../core/perspective";
 import { Vec } from "../core/vec";
 
 export type ParamValue = number | boolean | string;
@@ -57,8 +58,18 @@ export interface ModifierDef<P extends Params = Params> {
    * Duplicating modifiers fill copy i (i ≥ 1) from `copy(i)`, so numbered
    * text counts up, but take all placement from `geometry` (copy 0), so
    * copies with wider numbers still land on the same evenly spaced slots.
+   *
+   * `scene` is the document's perspective in the object's coordinates. A
+   * modifier that reads it must set `usesScene`, or the canvas won't
+   * re-evaluate it when the object or the vanishing point moves.
    */
-  apply(geometry: Geometry, params: P, copy?: CopySource): Geometry;
+  apply(
+    geometry: Geometry,
+    params: P,
+    copy?: CopySource,
+    scene?: Scene,
+  ): Geometry;
+  usesScene?: boolean;
   fields: Field<P>[];
   gizmo?: Gizmo<P>;
 }

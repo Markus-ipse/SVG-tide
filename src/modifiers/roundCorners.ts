@@ -63,7 +63,7 @@ function roundSubpath(sub: Subpath, radius: number): Subpath {
     // The last curve ends where the path now starts.
     out[out.length - 1] = { ...out[out.length - 1], to: start };
   }
-  return { start, segments: out, closed: sub.closed };
+  return { ...sub, start, segments: out };
 }
 
 export const roundCorners = defineModifier({

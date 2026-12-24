@@ -78,6 +78,10 @@ export function useShortcuts() {
         );
         return;
       }
+      if (key === "h") {
+        s.togglePerspective();
+        return;
+      }
       const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
       if (tool) s.setTool(tool.tool);
     };
