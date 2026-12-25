@@ -116,11 +116,8 @@ type Drag =
       start: Vec;
       /** The spot that follows the pointer (`heldAt`). */
       held: Vec;
-      /**
-       * Until the pointer has left this spot on the screen it is a click, which
-       * moves nothing and selects `ids`. Null when it moves right away.
-       */
-      click: { at: Vec; ids: string[] } | null;
+      /** What gets selected if it is only a click, when that is a change. */
+      clickIds: string[] | null;
     }
   | {
       kind: "scale";
@@ -350,6 +347,13 @@ export function Canvas() {
   const [guides, setGuides] = useState<GuideLine[]>([]);
   /** The last Pen/Curve press, in screen pixels and milliseconds. */
   const penPress = useRef({ x: 0, y: 0, time: -Infinity });
+  /**
+   * Where the pointer went down on the screen. Until it has left that spot it
+   * is a click, which moves nothing; null from then on.
+   */
+  const clickAt = useRef<Vec | null>(null);
+  /** The object that was selected before each of the last two clicks. */
+  const selectedBefore = useRef<(string | undefined)[]>([]);
 
   const doc = useStore((s) => s.doc);
   const view = useStore((s) => s.view);
@@ -484,8 +488,9 @@ export function Canvas() {
     store.setTool("select");
   };
   /**
-   * Double-click: finishes a pen/curve drawing; on a selected path, adds a
-   * point on the outline or switches a point between corner and smooth.
+   * Double-click: finishes a pen/curve drawing; on a path that was already
+   * selected, adds a point on the outline or switches a point between corner
+   * and smooth.
    */
   const onDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
     const store = useStore.getState();
@@ -495,8 +500,12 @@ export function Canvas() {
     }
     const object = onlySelected(store);
     if (store.tool !== "select" || object?.shape.kind !== "spline") return;
-    const target = e.target as Element;
-    const handle = target.closest<SVGElement>("[data-point]");
+    // with Space it pans; and not when the first click selected or finished it
+    const [first, second] = selectedBefore.current;
+    if (spaceDown || first !== object.id || second !== object.id) return;
+    // the event itself is always on the canvas, which captures the pointer
+    const under = document.elementsFromPoint(e.clientX, e.clientY);
+    const handle = under[0]?.closest<SVGElement>("[data-point]");
     if (handle) {
       const index = Number(handle.dataset.point);
       store.updateObject(object.id, (o) => {
@@ -507,11 +516,13 @@ export function Canvas() {
       store.selectPoint(index);
       return;
     }
-    if (
-      target.closest("[data-object-id]")?.getAttribute("data-object-id") !==
-      object.id
-    )
-      return;
+    // the outline can be below the handles of the box around it
+    const isOnObject = under.some(
+      (el) =>
+        el.closest<SVGElement>("[data-object-id]")?.dataset.objectId ===
+        object.id,
+    );
+    if (!isOnObject) return;
     const pose = poseOf(store.doc.perspective, object);
     const local = pose.toLocal(toCanvas(e));
     const reach = 12 / store.view.zoom / pose.scaleAt(local);
@@ -568,6 +579,11 @@ export function Canvas() {
     // new geometry lands on whole units; grabbing existing things stays exact
     const point = store.tool === "select" ? toCanvas(e) : snap(toCanvas(e));
     (document.activeElement as HTMLElement | null)?.blur?.();
+    clickAt.current = { x: e.clientX, y: e.clientY };
+    selectedBefore.current = [
+      selectedBefore.current[1],
+      onlySelected(store)?.id,
+    ];
 
     if (e.button === 1 || (e.button === 0 && spaceDown)) {
       e.preventDefault();
@@ -824,17 +840,13 @@ export function Canvas() {
       objects: toMove(store.doc.objects, ids),
       start: point,
       held: heldAt(object, point, perspective),
-      click:
-        isAdding || ids.length > 1
-          ? {
-              at: { x: e.clientX, y: e.clientY },
-              ids: !isSelected
-                ? ids
-                : isAdding
-                  ? toggled(ids, object.id)
-                  : [object.id],
-            }
-          : null,
+      clickIds: !isSelected
+        ? null
+        : isAdding
+          ? toggled(ids, object.id)
+          : ids.length > 1
+            ? [object.id]
+            : null,
     };
   };
 
@@ -844,6 +856,13 @@ export function Canvas() {
     if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
     const d = drag.current;
     if (!d) return;
+    if (clickAt.current) {
+      const at = { x: e.clientX, y: e.clientY };
+      if (distance(clickAt.current, at) < CLICK_SLACK) return;
+      clickAt.current = null;
+      // the browser also calls a click and a quick drag a double-click
+      selectedBefore.current = [];
+    }
 
     switch (d.kind) {
       case "pan":
@@ -854,9 +873,6 @@ export function Canvas() {
         });
         break;
       case "move": {
-        const at = { x: e.clientX, y: e.clientY };
-        if (d.click && distance(d.click.at, at) < CLICK_SLACK) break;
-        d.click = null;
         // on a wall or floor it slides along it, so it gets smaller further off
         const { perspective } = store.doc;
         const next = dragObject(
@@ -1053,8 +1069,8 @@ export function Canvas() {
     setMarquee(null);
     if (d) setGuides([]);
     const store = useStore.getState();
-    if (d?.kind === "move" && d.click && e.type !== "pointercancel")
-      store.select(d.click.ids);
+    const isClick = clickAt.current && e.type !== "pointercancel";
+    if (d?.kind === "move" && d.clickIds && isClick) store.select(d.clickIds);
     if (d?.kind !== "create") return;
     const made = store.doc.objects.find((o) => o.id === d.id);
     const size = made ? shapeBounds(made.shape) : null;
