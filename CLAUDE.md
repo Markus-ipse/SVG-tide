@@ -77,6 +77,7 @@ Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Su
 
 ### State and persistence (`src/state/store.ts`)
 - All document edits go through `change(recipe, key?)` (immer `produce`). Pass a `key` to coalesce edits into one undo step: keys starting with `drag:` always merge with the previous edit of the same key; other keys merge only within `COALESCE_MS`. Don't mutate `doc` any other way or undo/autosave break.
+- `startHold`/`endHold` go around an edit that can take a while or be cancelled, like dragging or typing in a `NumberField`: edits with the same key are one undo step until it ends, and `endHold(false)` puts everything back.
 - Autosave writes the doc to `localStorage` (`svg-tide:document:v1`) 300 ms after changes; on load it falls back to `demoDoc()`.
 - Anything loaded from storage or a project file goes through `parseDoc` (`core/document.ts`), which treats input as untrusted: clamps numbers, caps object/modifier counts, regenerates ids, drops malformed parts. Extend it when adding document fields.
 

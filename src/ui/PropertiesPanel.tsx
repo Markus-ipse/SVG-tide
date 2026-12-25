@@ -21,14 +21,15 @@ import { Vec } from "../core/vec";
 import {
   Choice,
   ColorField,
-  NumberField,
   Row,
   Section,
   Select,
   TextAreaField,
   Toggle,
 } from "./fields";
+import { NumberField } from "./NumberField";
 import { TEXT_FIELD_ID } from "./focus";
+import { useShown } from "./useShown";
 
 function ShapeFields({ object }: { object: SceneObject }) {
   const { shape, id } = object;
@@ -430,6 +431,30 @@ function PerspectiveFields() {
   );
 }
 
+function ScaleField({
+  object,
+  isOnPage,
+  onChange,
+}: {
+  object: SceneObject;
+  isOnPage: boolean;
+  onChange(scale: number): void;
+}) {
+  // further down a wall or floor the same size looks smaller
+  const isShown = useShown(object.scale, (scale) => scale !== 1 || !isOnPage);
+  if (!isShown) return null;
+  return (
+    <NumberField
+      label="Scale"
+      value={object.scale}
+      min={MIN_SCALE}
+      max={MAX_SCALE}
+      step={0.01}
+      onChange={onChange}
+    />
+  );
+}
+
 export function PropertiesPanel() {
   const object = useSelectedObject();
   const count = useStore((s) => s.selectedIds.length);
@@ -506,17 +531,12 @@ export function PropertiesPanel() {
             }
           />
         )}
-        {/* further down a wall or floor the same size looks smaller */}
-        {(object.scale !== 1 || plane !== "page") && (
-          <NumberField
-            label="Scale"
-            value={object.scale}
-            min={MIN_SCALE}
-            max={MAX_SCALE}
-            step={0.01}
-            onChange={(v) => update("scale", (o) => void (o.scale = v))}
-          />
-        )}
+        <ScaleField
+          key={id}
+          object={object}
+          isOnPage={plane === "page"}
+          onChange={(v) => update("scale", (o) => void (o.scale = v))}
+        />
         <ShapeFields object={object} />
       </Section>
       <Section title="Appearance">

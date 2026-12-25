@@ -21,15 +21,10 @@ import {
   getModifier,
 } from "../modifiers";
 import { StackList, useSelectedObject, useStore } from "../state/store";
-import {
-  ColorInput,
-  IconButton,
-  NumberField,
-  Section,
-  Select,
-  Toggle,
-} from "./fields";
+import { ColorInput, IconButton, Section, Select, Toggle } from "./fields";
+import { NumberField } from "./NumberField";
 import { EFFECT_ICONS, MODIFIER_ICONS } from "./icons";
+import { useShown } from "./useShown";
 
 /** What differs between the modifier stack and the effect list. */
 interface StackConfig {
@@ -148,8 +143,13 @@ function ModifierField({
   onChange(value: ParamValue): void;
 }) {
   const perspective = useStore((s) => s.doc.perspective.enabled);
-  if (field.visible && !field.visible(params, { perspective })) return null;
   const value = params[field.key];
+  const isShown = useShown(
+    value,
+    (v) =>
+      field.visible?.({ ...params, [field.key]: v }, { perspective }) ?? true,
+  );
+  if (!isShown) return null;
   switch (field.type) {
     case "number":
       return (

@@ -70,6 +70,8 @@ interface State {
   future: Doc[];
   coalesceKey: string | null;
   coalesceAt: number;
+  /** How things were before the edit that is going on (see `startHold`). */
+  held: Pick<State, "doc" | "past" | "future"> | null;
 
   /**
    * The single entry point for document edits. Edits sharing a `key` are
@@ -79,6 +81,12 @@ interface State {
   change(recipe: (doc: Doc) => void, key?: string): void;
   undo(): void;
   redo(): void;
+  /**
+   * From here to `endHold` edits with the same key are one undo step, however
+   * long it takes. Without `isKept` it is as if they were never made.
+   */
+  startHold(): void;
+  endHold(isKept: boolean): void;
 
   select(ids: string[]): void;
   selectPoint(index: number | null): void;
@@ -193,6 +201,7 @@ export const useStore = create<State>((set, get) => ({
   future: [],
   coalesceKey: null,
   coalesceAt: 0,
+  held: null,
 
   change(recipe, key) {
     set((s) => {
@@ -203,7 +212,9 @@ export const useStore = create<State>((set, get) => ({
       const merge =
         key !== undefined &&
         key === s.coalesceKey &&
-        (key.startsWith("drag:") || now - s.coalesceAt < COALESCE_MS);
+        (key.startsWith("drag:") ||
+          s.held !== null ||
+          now - s.coalesceAt < COALESCE_MS);
       return {
         doc,
         past: merge ? s.past : [...s.past, s.doc].slice(-HISTORY_LIMIT),
@@ -246,6 +257,18 @@ export const useStore = create<State>((set, get) => ({
       };
     });
   },
+
+  startHold: () =>
+    set(({ doc, past, future }) => ({
+      held: { doc, past, future },
+      coalesceKey: null,
+    })),
+  endHold: (isKept) =>
+    set((s) => ({
+      ...(!isKept && s.held),
+      held: null,
+      coalesceKey: null,
+    })),
 
   select: (ids) =>
     set((s) => {

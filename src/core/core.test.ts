@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { demoDoc } from "./demo";
 import {
   MAX_DOC_POINTS,
@@ -72,6 +72,7 @@ import {
 } from "./group";
 import { projectGeometry } from "./project";
 import { onlySelected, toMove, useStore } from "../state/store";
+import { evaluate } from "./expression";
 import {
   Vec,
   add,
@@ -2854,5 +2855,91 @@ describe("the selection", () => {
     // a hidden one on its own can still be moved with the arrow keys
     const { objects } = before;
     expect(toMove(objects, [idOf("b")])).toEqual([objects[1]]);
+  });
+});
+
+describe("number fields", () => {
+  it("work out what is typed", () => {
+    const values: [string, number][] = [
+      ["12", 12],
+      [" -3.5 ", -3.5],
+      ["1,5", 1.5],
+      [".5", 0.5],
+      ["1e3", 1000],
+      ["100+20*2", 140],
+      ["(100 + 20) / 3", 40],
+      ["10-4-3", 3],
+      ["24/4/2", 3],
+      ["2^3^2", 512],
+      ["2**3", 8],
+      ["1.2×2", 2.4],
+      ["-2^2", -4],
+      ["2*-3", -6],
+      ["4^-1", 0.25],
+      ["2*pi", 2 * Math.PI],
+      ["--2", 2],
+    ];
+    for (const [text, value] of values)
+      expect(evaluate(text), text).toBeCloseTo(value, 12);
+  });
+
+  it("refuse what makes no sense", () => {
+    for (const text of [
+      ..."+ ( ) . x -".split(" "),
+      "",
+      "  ",
+      "1/0",
+      "0/0",
+      "(1+2",
+      "1+2)",
+      "1 2",
+      "1.2.3",
+      "2pi",
+      "1+",
+      "*2",
+      "()",
+      "12abc",
+      "alert(1)",
+      "Infinity",
+    ])
+      expect(evaluate(text), text).toBe(null);
+  });
+
+  it("make one step to undo, or none when cancelled", () => {
+    const store = useStore.getState;
+    store().loadDocument(parseDoc({ objects: [{ shape: rect, x: 1 }] })!);
+    const before = store().doc;
+    const { id } = before.objects[0];
+    const steps = store().past.length;
+    const setX = (x: number) =>
+      store().updateObject(id, (o) => void (o.x = x), "x");
+    const x = () => store().doc.objects[0].x;
+    vi.useFakeTimers();
+    try {
+      setX(2);
+      store().startHold();
+      setX(3);
+      // longer than edits are put together otherwise
+      vi.advanceTimersByTime(60000);
+      setX(4);
+      store().endHold(true);
+      setX(5);
+      expect(store().past).toHaveLength(steps + 3);
+      store().undo();
+      expect(x()).toBe(4);
+      store().undo();
+      expect(x()).toBe(2);
+
+      const { doc, past, future } = store();
+      store().startHold();
+      setX(6);
+      setX(7);
+      store().endHold(false);
+      expect(store()).toMatchObject({ doc, past, future });
+      store().redo();
+      expect(x()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

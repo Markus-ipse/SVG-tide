@@ -76,7 +76,10 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
 - Select several objects: Shift + click them, draw a box around them on the empty canvas (it selects what is completely inside), press Ctrl/Cmd + A, or use Shift and Ctrl/Cmd in the Objects list. Drag one to move them all, or a corner of the box to scale them. Scaling several objects keeps their proportions and changes **Scale** in the panel, so outlines, modifiers and effects follow. Arrow keys, duplicate and delete work on all of them too. Hidden objects are not moved or scaled along.
 - Scroll to pan, Ctrl/Cmd + scroll to zoom, Space + drag or middle mouse to pan
 - Undo/redo (Ctrl+Z / Ctrl+Shift+Z), select all (Ctrl+A), duplicate (Ctrl+D), delete, arrow keys to nudge
-- Drag a number field's label to scrub its value
+- Number fields work like Blender's:
+  - Drag sideways on a field or its label to change the value. Shift makes it finer, Ctrl/Cmd goes in larger, round steps, and Escape or a right-click puts the old value back.
+  - Click a field to type. Sums work too, such as `(100+20)/3`, `2*pi` or `1.5^2`. Enter or Tab keeps it, Escape doesn't.
+  - Click the arrows at the ends of a field, or press the up and down keys while typing, to change it one step (Shift + key: ten).
 - Autosaves to the browser; "Save project" keeps the modifier stacks, "Export SVG" writes a plain SVG with everything applied
 
 ## Development

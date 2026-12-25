@@ -1,11 +1,4 @@
-import { ReactNode, useRef, useState } from "react";
-
-const format = (n: number) => String(Math.round(n * 1000) / 1000);
-
-const decimals = (step: number) => {
-  const text = String(step);
-  return text.includes(".") ? text.length - text.indexOf(".") - 1 : 0;
-};
+import { ReactNode } from "react";
 
 export function Row({
   label,
@@ -25,102 +18,6 @@ export function Row({
         {children}
       </span>
     </Tag>
-  );
-}
-
-interface NumberFieldProps {
-  label: string;
-  value: number;
-  onChange(value: number): void;
-  min?: number;
-  max?: number;
-  step?: number;
-  integer?: boolean;
-  suffix?: string;
-}
-
-/** Number input. Drag the label sideways to scrub the value, Blender-style. */
-export function NumberField({
-  label,
-  value,
-  onChange,
-  min,
-  max,
-  step = 1,
-  integer,
-  suffix,
-}: NumberFieldProps) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const scrub = useRef<{ x: number; value: number } | null>(null);
-
-  const commit = (n: number) => {
-    if (!Number.isFinite(n)) return;
-    if (integer) n = Math.round(n);
-    if (min !== undefined) n = Math.max(min, n);
-    if (max !== undefined) n = Math.min(max, n);
-    n = Number(n.toFixed(Math.max(3, decimals(step))));
-    if (n !== value) onChange(n);
-  };
-
-  return (
-    <div className="flex min-h-7 items-center gap-2 text-xs">
-      <span
-        className="w-24 shrink-0 cursor-ew-resize touch-none select-none truncate text-neutral-400 hover:text-neutral-200"
-        title="Drag to change"
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId);
-          scrub.current = { x: e.clientX, value };
-        }}
-        onPointerMove={(e) => {
-          if (!scrub.current) return;
-          const delta =
-            Math.round(e.clientX - scrub.current.x) *
-            step *
-            (e.shiftKey ? 10 : 1);
-          commit(
-            Number((scrub.current.value + delta).toFixed(decimals(step) + 2)),
-          );
-        }}
-        onPointerUp={() => (scrub.current = null)}
-        onPointerCancel={() => (scrub.current = null)}
-      >
-        {label}
-      </span>
-      <span className="relative min-w-0 flex-1">
-        <input
-          aria-label={label}
-          className="w-full rounded bg-neutral-800 px-2 py-1 tabular-nums text-neutral-100 outline-none ring-1 ring-transparent hover:bg-neutral-700 focus:bg-neutral-950 focus:ring-orange-500"
-          inputMode="decimal"
-          value={draft ?? format(value)}
-          onFocus={(e) => {
-            setDraft(format(value));
-            e.currentTarget.select();
-          }}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            const n = Number(e.target.value.replace(",", "."));
-            if (e.target.value.trim() !== "") commit(n);
-          }}
-          onBlur={() => setDraft(null)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-              e.preventDefault();
-              const next =
-                value +
-                (e.key === "ArrowUp" ? 1 : -1) * step * (e.shiftKey ? 10 : 1);
-              commit(Number(next.toFixed(decimals(step) + 2)));
-              setDraft(null);
-            }
-          }}
-        />
-        {suffix && draft === null && (
-          <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500">
-            {suffix}
-          </span>
-        )}
-      </span>
-    </div>
   );
 }
 
