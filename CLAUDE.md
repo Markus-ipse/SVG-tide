@@ -40,6 +40,12 @@ Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Su
 - Fonts are bundled WOFF files from `@fontsource/*` imported with `?url` (so the URL includes Vite's `/SVG-tide/` base). `main.tsx` awaits `loadFonts()` before the first render because all geometry code is synchronous; a font that fails to load gives empty text rather than an error. Tests register the same files from `node_modules` in `beforeAll`.
 - Selection bounds for text come from `textBounds` (glyphs plus line boxes), not the glyphs alone, so the box stays stable while typing.
 
+### Selection and groups (`core/group.ts`)
+- The store keeps `selectedIds`. Use `onlySelected`/`useSelectedObject` for what works on a single object (handles, panels, points): they give nothing when several are selected. `toMove`/`useToMove` give what is moved and scaled together: the selected objects without the hidden ones, unless all are hidden.
+- Several objects are moved and scaled by `moveTogether` and `scaleTogether`, applied with `store.placeSelected`. Both split them by plane (`byPlane`): the ones on one wall, floor or ceiling keep their places on it as if it were one surface, whatever their `scale` says about their distance. On different planes one object of each leads, and goes where the canvas takes it. When one can't go on (`carry` gives null) all of them stop at the furthest part of the way that works.
+- Scaling several objects changes `scale` and position, never the shape, so that outlines, modifiers and effects follow. It is the same in all directions, because a rotated object can't be stretched along the canvas.
+- `groupFrame` is the box with the handles: on the shared plane (`spot`), or on the canvas for mixed planes and when a corner would come too close to the viewer.
+
 ### Modifier stack
 - `evaluateStack(shape, modifiers)` (`core/evaluate.ts`) runs enabled modifiers top to bottom; unknown types are skipped. Output is in the object's **local** space; the object's `x`/`y`/`rotation` are applied afterwards as an SVG `transform` (`objectMatrix`, `objectTransformAttr`).
 - A modifier is a `ModifierDef` built with `defineModifier` (`modifiers/types.ts`): `defaults(bbox)`, a pure `apply(geometry, params)`, a declarative `fields` list from which the properties panel UI is generated, and optionally a `gizmo` (draggable on-canvas handle in local coordinates) and a `depthHandle` (see Perspective).
@@ -64,6 +70,7 @@ Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Su
 
 ### Effects (`src/effects`)
 - An object's `effects` list (same item shape as a modifier, `EffectInstance`) never touches geometry: `buildFilter` (`effects/filter.ts`) chains each enabled effect's SVG filter primitives (`fx0`, `fx1`, … each reading the previous result) into one `<filter>` on the object's inner `<g>`. `objectFilter` (`core/evaluate.ts`) is shared by the canvas and `exportSvg`, so both render the same filter.
+- Number fields with the suffix `px` are lengths: `buildFilter` multiplies them by the object's `scale`, so an effect's `build` and `extent` get them as they are seen.
 - The filter region is in the object's local units (`userSpaceOnUse`) and padded by each effect's `extent`, because SVG clips filters to a box that would cut off large blurs and far shadows. A new effect must report how far it can paint.
 - Adding an effect: new file with `defineEffect`, add it to `EFFECTS` in `effects/index.ts`, icon in `EFFECT_ICONS`. Params are validated against `fields` like modifiers; `color` fields must be `#rrggbb`.
 - The modifier and effect lists share one panel component (`ui/ModifierStack.tsx`, configured per list) and the store's `updateItem`/`removeItem`/`duplicateItem`/`moveItem`, which take the list name.

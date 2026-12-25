@@ -49,6 +49,10 @@ Choose **2 points** in the top bar to look at a corner instead of a front. Both 
 - **Moving** a shape slides it along its wall or floor, so it gets smaller further away. **Scale** in the panel shows how much.
 - **Lines and paths** are drawn on the page and snap to vertical and both points. A path keeps its looks when you give it depth; a smooth curve changes slightly.
 
+### Several objects in perspective
+
+Objects on the same wall, floor or ceiling keep their places on it when you move or scale them together: the box lies there with them, and things further away are seen to move less. Objects on different planes each slide along their own. If one of them can't go further, they all stop.
+
 The guides are never exported. Hiding them keeps the perspective of your shapes.
 
 ## Text and numbering
@@ -59,7 +63,7 @@ Put `#` in a text to number the copies Array and Radial Array make: each copy sh
 
 ## Effects
 
-Effects change how the finished object looks, after all its modifiers: **Blur**, **Drop shadow**, **Glow** and **Grain** (a noise texture). They live in their own list below the modifiers and can be renamed, disabled, duplicated, reordered and removed the same way; each works on the result of the one above it. A shadow keeps its direction on the page when the object is rotated.
+Effects change how the finished object looks, after all its modifiers: **Blur**, **Drop shadow**, **Glow** and **Grain** (a noise texture). They live in their own list below the modifiers and can be renamed, disabled, duplicated, reordered and removed the same way; each works on the result of the one above it. A shadow keeps its direction on the page when the object is rotated. All sizes in px shrink and grow with the **Scale** of the object.
 
 Exported SVGs keep the effects as standard SVG filters. Browsers show them as in the editor; design tools such as Figma or Illustrator only partly support SVG filters, so effects may look different or be missing there.
 
@@ -69,8 +73,9 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
 - Pen and Curve: click points, then press Enter, double-click, or click the first point to close the shape. Pen makes sharp corners, Curve a smooth line through the points.
 - Paths stay editable: select one to drag its points, double-click the outline to add a point, double-click a point to switch between corner (diamond) and smooth (circle), and press Delete to remove the selected point. Smoothness and Closed are in the properties panel.
 - Resize and rotate handles act on the original shape; the modifiers follow
+- Select several objects: Shift + click them, draw a box around them on the empty canvas (it selects what is completely inside), press Ctrl/Cmd + A, or use Shift and Ctrl/Cmd in the Objects list. Drag one to move them all, or a corner of the box to scale them. Scaling several objects keeps their proportions and changes **Scale** in the panel, so outlines, modifiers and effects follow. Arrow keys, duplicate and delete work on all of them too. Hidden objects are not moved or scaled along.
 - Scroll to pan, Ctrl/Cmd + scroll to zoom, Space + drag or middle mouse to pan
-- Undo/redo (Ctrl+Z / Ctrl+Shift+Z), duplicate (Ctrl+D), delete, arrow keys to nudge
+- Undo/redo (Ctrl+Z / Ctrl+Shift+Z), select all (Ctrl+A), duplicate (Ctrl+D), delete, arrow keys to nudge
 - Drag a number field's label to scrub its value
 - Autosaves to the browser; "Save project" keeps the modifier stacks, "Export SVG" writes a plain SVG with everything applied
 

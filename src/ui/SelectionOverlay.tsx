@@ -11,7 +11,7 @@ import { useStore } from "../state/store";
 import { PERSPECTIVE } from "./PerspectiveGuides";
 import { depthHandles, depthTargets, placeDepthHandles } from "./depthHandles";
 
-const ACCENT = "#f97316";
+export const ACCENT = "#f97316";
 const GIZMO = "#a855f7";
 const FAR = 100000;
 

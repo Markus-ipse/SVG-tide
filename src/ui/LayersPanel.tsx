@@ -8,14 +8,30 @@ import {
 import { useState } from "react";
 import { useStore } from "../state/store";
 import { IconButton, Section } from "./fields";
+import { toggled } from "./selection";
 
 export function LayersPanel() {
   const objects = useStore((s) => s.doc.objects);
-  const selectedId = useStore((s) => s.selectedId);
+  const selectedIds = useStore((s) => s.selectedIds);
   const [renaming, setRenaming] = useState<string | null>(null);
   const store = useStore.getState;
   // front-most object first, like every layer list
   const layers = [...objects].reverse();
+  /** Ctrl/Cmd adds or removes one object, Shift adds everything up to it. */
+  const onRowClick = (e: React.MouseEvent, id: string) => {
+    if (e.shiftKey && selectedIds.length) {
+      const ids = layers.map((o) => o.id);
+      const last = ids.indexOf(selectedIds[selectedIds.length - 1]);
+      const at = ids.indexOf(id);
+      const between = ids.slice(Math.min(last, at), Math.max(last, at) + 1);
+      const rest = [...selectedIds, ...between].filter((other) => other !== id);
+      store().select([...new Set(rest), id]);
+    } else if (e.ctrlKey || e.metaKey) {
+      store().select(toggled(selectedIds, id));
+    } else {
+      store().select([id]);
+    }
+  };
   const toIndex = (layerIndex: number) => objects.length - 1 - layerIndex;
 
   return (
@@ -49,10 +65,10 @@ export function LayersPanel() {
                       ref={dragProps.innerRef}
                       {...dragProps.draggableProps}
                       {...dragProps.dragHandleProps}
-                      onClick={() => store().select(o.id)}
+                      onClick={(e) => onRowClick(e, o.id)}
                       onDoubleClick={() => setRenaming(o.id)}
-                      className={`group flex h-7 items-center gap-1 rounded pl-2 text-xs ${
-                        o.id === selectedId
+                      className={`group flex h-7 select-none items-center gap-1 rounded pl-2 text-xs ${
+                        selectedIds.includes(o.id)
                           ? "bg-orange-500/20 text-orange-100"
                           : "text-neutral-300 hover:bg-neutral-800"
                       } ${o.visible ? "" : "opacity-50"}`}
@@ -104,13 +120,13 @@ export function LayersPanel() {
                         <span className="flex opacity-0 group-hover:opacity-100">
                           <IconButton
                             title="Duplicate"
-                            onClick={() => store().duplicateObject(o.id)}
+                            onClick={() => store().duplicateObjects([o.id])}
                           >
                             <Square2StackIcon />
                           </IconButton>
                           <IconButton
                             title="Delete"
-                            onClick={() => store().removeObject(o.id)}
+                            onClick={() => store().removeObjects([o.id])}
                           >
                             <TrashIcon />
                           </IconButton>

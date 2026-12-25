@@ -61,7 +61,17 @@ import {
   slide,
   snapToPerspective,
 } from "./perspective";
+import {
+  cornersOf,
+  groupFrame,
+  growth,
+  leaderOf,
+  moveTogether,
+  scaleTogether,
+  seenBox,
+} from "./group";
 import { projectGeometry } from "./project";
+import { onlySelected, toMove, useStore } from "../state/store";
 import {
   Vec,
   add,
@@ -451,6 +461,24 @@ describe("effects", () => {
         },
       ],
     })!;
+
+  it("shrinks lengths with the object's scale, up to what can be set", () => {
+    const shadow = {
+      type: "shadow",
+      params: { offsetX: 20, offsetY: 0, blur: 8, opacity: 0.5 },
+    };
+    const filterAt = (scale: number) => {
+      const [o] = withEffects([shadow], { scale }).objects;
+      const { primitives, ...region } = objectFilter(o, [])!;
+      const [blur, offset, flood] = primitives.map((p) => p.attrs);
+      return { blur, offset, flood, region };
+    };
+    const small = filterAt(0.25);
+    expect(small.blur.stdDeviation).toBe(2);
+    expect(small.offset.dx).toBe(5);
+    expect(small.flood["flood-opacity"]).toBe(0.5);
+    expect(filterAt(100).blur.stdDeviation).toBe(500);
+  });
 
   it("loads effects, repairing bad values and dropping unknown ones", () => {
     const doc = withEffects([
@@ -2340,5 +2368,491 @@ describe("walls, floors and ceilings", () => {
     const { perspective } = load({}, { left: 700, right: 10, points: 3 });
     expect(perspective.points).toBe(1);
     expect(perspective.right).toBeGreaterThan(perspective.left);
+  });
+
+  describe("several objects together", () => {
+    const load = (objects: object[], perspective: Perspective) =>
+      parseDoc({
+        perspective,
+        objects: objects.map((o) => ({ shape: rect, ...place(), ...o })),
+      })!.objects;
+    /**
+     * Where an object is, and how big, in plain 3D when it is on the same wall
+     * or floor as `lead`. The viewer can't tell it from something else further
+     * off or closer by, so this follows its view line to there.
+     */
+    const inRoom = (o: Placement, lead: Placement, p: Perspective) => {
+      const { spot, n } = camera(lead, p);
+      const own = camera(o, p).spot;
+      const dot = (a: number[], b: readonly number[]) =>
+        a.reduce((sum, v, i) => sum + v * b[i], 0);
+      const far = dot(spot, n) / dot(own, n);
+      return { at: own.map((v) => v * far), size: o.scale * far };
+    };
+    /** Three objects on one wall, floor or ceiling, at different distances. */
+    const rows = [
+      [two, "right", [300, 200], [500, 330], [650, 210]],
+      [two, "left", [500, 200], [300, 330], [150, 210]],
+      [two, "floor", [300, 500], [460, 400], [360, 330]],
+      [one, "floor", [300, 500], [460, 400], [360, 330]],
+      [one, "floor", [300, 40], [460, 100], [360, 150]],
+    ] as const;
+    const row = ([perspective, plane, ...spots]: (typeof rows)[number]) =>
+      load(
+        spots.map(([x, y], i) => ({
+          x,
+          y,
+          plane,
+          scale: 1 - i / 4,
+          rotation: 20 * i,
+        })),
+        perspective,
+      );
+    const placed = (
+      objects: SceneObject[],
+      places: Map<SceneObject, Partial<Placement>>,
+    ) => objects.map((o) => ({ ...o, ...places.get(o) }));
+
+    it("keep their places on the page", () => {
+      const objects = load([{ x: 100 }, { x: 250, y: 80, scale: 0.5 }], one);
+      const [a, b] = placed(
+        objects,
+        moveTogether(one, objects, objects[1], { x: 260, y: 60, scale: 0.5 }),
+      );
+      expect(a).toMatchObject({ x: 110, y: objects[0].y - 20, scale: 1 });
+      expect(b).toMatchObject({ x: 260, y: 60, scale: 0.5 });
+    });
+
+    it("keep their places and sizes on a wall, floor or ceiling", () => {
+      for (const given of rows) {
+        const [p] = given;
+        const before = row(given);
+        for (const lead of before) {
+          const to = drag(p, lead, lead, { x: lead.x + 25, y: lead.y + 15 });
+          const after = placed(before, moveTogether(p, before, lead, to));
+          expect(after[before.indexOf(lead)]).toMatchObject(to);
+          const steps = before.map((o, i) => {
+            const from = inRoom(o, lead, p);
+            const { at, size } = inRoom(after[i], lead, p);
+            expect(size).toBeCloseTo(from.size, 6);
+            return at.map((v, axis) => v - from.at[axis]);
+          });
+          for (const step of steps)
+            step.forEach((v, axis) => expect(v).toBeCloseTo(steps[0][axis], 5));
+          expect(Math.hypot(...steps[0])).toBeGreaterThan(20);
+        }
+      }
+    });
+
+    it("scale around a corner of the box that lies with them", () => {
+      for (const given of rows) {
+        const [p, plane] = given;
+        const before = row(given);
+        const [lead] = before;
+        const frame = groupFrame(p, before);
+        expect(frame.spot.plane).toBe(plane);
+        const { toCanvas, toLocal } = poseOf(p, frame.spot);
+        // exactly around them, turned as they are
+        const around = bounds([
+          [
+            polyline(
+              before.flatMap((o) =>
+                cornersOf(shapeBounds(o.shape)).map((q) =>
+                  toLocal(poseOf(p, o).toCanvas(q)),
+                ),
+              ),
+              true,
+            ),
+          ],
+        ]);
+        cornersOf(around).forEach((q, i) =>
+          expectClose(q, cornersOf(frame.box)[i], 5),
+        );
+        const corners = cornersOf(frame.box);
+        for (const [i, anchor] of corners.entries()) {
+          const after = placed(
+            before,
+            scaleTogether(p, before, frame, anchor, 0.6),
+          );
+          const fixed = { ...frame.spot, ...toCanvas(anchor) };
+          const { at: centre } = inRoom(fixed, lead, p);
+          before.forEach((o, j) => {
+            const from = inRoom(o, lead, p);
+            const { at, size } = inRoom(after[j], lead, p);
+            expect(size).toBeCloseTo(from.size * 0.6, 6);
+            at.forEach((v, axis) =>
+              expect(v - centre[axis]).toBeCloseTo(
+                (from.at[axis] - centre[axis]) * 0.6,
+                5,
+              ),
+            );
+          });
+          // the box is around what is seen, so the same corner is still there
+          const next = groupFrame(p, after);
+          const now = cornersOf(next.box).map(poseOf(p, next.spot).toCanvas);
+          expectClose(now[i], toCanvas(anchor), 5);
+        }
+      }
+    });
+
+    it("scale like a picture on the page, modifiers and outlines too", () => {
+      const array = {
+        type: "array",
+        params: { count: 3, relativeX: 0, constantX: 90 },
+      };
+      const before = load(
+        [
+          { x: 100, y: 100, rotation: 30, modifiers: [array] },
+          { x: 400, y: 250, scale: 0.5 },
+        ],
+        one,
+      );
+      const frame = groupFrame(one, before);
+      const [anchor, , corner] = cornersOf(frame.box);
+      const grow = growth(anchor, corner, lerp(anchor, corner, 1.5));
+      expect(grow).toBeCloseTo(1.5, 9);
+      const after = placed(
+        before,
+        scaleTogether(one, before, frame, anchor, grow),
+      );
+      const bigger = (p: Vec) => lerp(anchor, p, 1.5);
+      before.forEach((o, i) => {
+        const from = cornersOf(seenBox(one)(o)).map(bigger);
+        cornersOf(seenBox(one)(after[i])).forEach((p, j) =>
+          expectClose(p, from[j]),
+        );
+        expect(drawnGeometry(after[i], one)[0][0].strokeScale).toBeCloseTo(
+          o.scale * 1.5,
+          9,
+        );
+      });
+    });
+
+    it("on different planes each stay on their own", () => {
+      const [floor, deeper] = row(rows[2]);
+      const [wall] = row(rows[0]);
+      const [page] = load([{ x: 600, y: 100, plane: "page" }], two);
+      const all = [floor, deeper, wall, page];
+      const isStillOnPlane = (o: SceneObject, after: Placement, grow = 1) => {
+        const { scale } = moveTo(two, o, after);
+        expect(after.scale).toBeCloseTo(scale * grow, 5);
+      };
+      const moved = placed(
+        all,
+        moveTogether(two, all, page, { x: 570, y: 130, scale: 1 }),
+      );
+      expect(moved[3]).toMatchObject({ x: 570, y: 130, scale: 1 });
+      // the nearest one on each plane goes as far on the canvas
+      expectClose(moved[0], { x: floor.x - 30, y: floor.y + 30 }, 5);
+      expectClose(moved[2], { x: wall.x - 30, y: wall.y + 30 }, 5);
+      all.forEach((o, i) => isStillOnPlane(o, moved[i]));
+
+      const frame = groupFrame(two, all);
+      expect(frame.spot.plane).toBe("page");
+      const [anchor] = cornersOf(frame.box);
+      const scaled = placed(all, scaleTogether(two, all, frame, anchor, 0.7));
+      for (const i of [0, 2, 3]) {
+        expectClose(scaled[i], lerp(anchor, all[i], 0.7), 5);
+        expect(scaled[i].scale).toBeCloseTo(all[i].scale * 0.7, 6);
+      }
+      // the other one on the floor keeps its distance to the first
+      const gap = (a: Placement, b: Placement) => {
+        const from = inRoom(b, a, two);
+        const { spot } = camera(a);
+        const length = Math.hypot(...from.at.map((v, i) => v - spot[i]));
+        return [length / a.scale, from.size / a.scale];
+      };
+      const [length, size] = gap(scaled[0], scaled[1]);
+      expect(length).toBeCloseTo(gap(floor, deeper)[0], 4);
+      expect(size).toBeCloseTo(gap(floor, deeper)[1], 6);
+    });
+
+    it("are led by the nearest, in whatever order they are", () => {
+      const far = { x: 360, y: 260, plane: "floor" };
+      const near = { x: 300, y: 500, plane: "floor" };
+      const page = { x: 600, y: 100, plane: "page" };
+      for (const order of [
+        [far, near],
+        [near, far],
+      ]) {
+        const floor = load(order, one);
+        const front = floor[order.indexOf(near)];
+        expect(leaderOf(one, floor)).toBe(front);
+        const all = [...floor, ...load([page], one)];
+        // one that faces the viewer goes straight up when asked to
+        expect(leaderOf(one, all)).toBe(all[2]);
+        expect(leaderOf(one, [...all].reverse())).toBe(all[2]);
+        const to = { ...all[2], x: 620, y: 110 };
+        const places = moveTogether(one, all, all[2], to);
+        expect(places.get(all[2])).toBe(to);
+        expectClose(places.get(front)!, { x: 320, y: 510 }, 5);
+      }
+    });
+
+    it("go straight up and down when some of them are on a wall", () => {
+      const all = load(
+        [
+          { x: 300, y: 300, plane: "floor" },
+          { x: 500, y: 450, plane: "right" },
+        ],
+        two,
+      );
+      const lead = leaderOf(two, all);
+      expect(lead).toBe(all[1]);
+      const to = nudge(two, lead, { x: 0, y: -10 });
+      const after = placed(all, moveTogether(two, all, lead, to));
+      expectClose(after[0], { x: 300, y: 290 }, 5);
+      expectClose(after[1], { x: 500, y: 440 }, 5);
+    });
+
+    it("stay below the horizon when it is close and they are big", () => {
+      const all = load(
+        [
+          { x: 300, y: 245, plane: "floor", scale: 8 },
+          { x: 400, y: 243, plane: "floor", scale: 5 },
+        ],
+        one,
+      );
+      const frame = groupFrame(one, all);
+      const [anchor] = cornersOf(frame.box);
+      const after = placed(all, scaleTogether(one, all, frame, anchor, 0.5));
+      after.forEach((o, i) => {
+        expectClose(o, lerp(anchor, all[i], 0.5), 5);
+        expect(o.scale).toBeCloseTo(all[i].scale / 2, 9);
+      });
+    });
+
+    it("have a box also around an empty text", () => {
+      const [text] = load([{ x: 70, y: 90, shape: newText() }], one);
+      if (text.shape.kind === "text") text.shape.text = "";
+      const box = { minX: 70, minY: 90, maxX: 70, maxY: 90 };
+      expect(seenBox(one)(text)).toEqual(box);
+      const wall = { ...text, plane: "right" as const };
+      const frame = groupFrame(two, [wall]);
+      expect(frame.spot.plane).toBe("right");
+      expect(frame.box).toEqual({ minX: 0, minY: 0, maxX: 0, maxY: 0 });
+    });
+
+    it("can leave the limits of their scale again", () => {
+      // as big as rounding can make it when it is dragged to the limit
+      const [a, b] = load([{ x: 100 }, { x: 300 }], one);
+      const all = [{ ...a, scale: 100.00000000000001 }, b];
+      const to = { x: 310, y: 90, scale: 1 };
+      const [first] = placed(all, moveTogether(one, all, b, to));
+      expect(first.x).toBeCloseTo(110, 9);
+      // and growing stops at the limit
+      const frame = groupFrame(one, all);
+      const grown = scaleTogether(one, all, frame, { x: 0, y: 0 }, 2);
+      expect(grown.get(b)!.scale).toBeCloseTo(1, 4);
+      const tiny = [{ ...a, scale: 0.0015 }, b];
+      const shrunk = scaleTogether(one, tiny, frame, { x: 0, y: 0 }, 0.1);
+      expect(shrunk.get(tiny[0])!.scale).toBeCloseTo(0.001, 6);
+      expect(shrunk.get(b)!.scale).toBeCloseTo(2 / 3, 4);
+    });
+
+    it("goes into the distance on the floor and the ceiling alike", () => {
+      const [floor] = row(rows[3]);
+      const [ceiling] = row(rows[4]);
+      const all = [floor, ceiling];
+      const to = drag(one, floor, floor, { x: 320, y: 440 });
+      const after = placed(all, moveTogether(one, all, floor, to));
+      expect(after[0]).toMatchObject(to);
+      expectClose(after[1], { x: ceiling.x + 20, y: ceiling.y + 60 }, 5);
+      expect(after[1].scale).toBeLessThan(ceiling.scale);
+    });
+
+    it("get a box on the canvas when it would reach the viewer", () => {
+      // the floor's directions are at 45° there, so the box has a corner far in
+      // front of both
+      const wide = load(
+        [
+          { x: -100, y: 560, plane: "floor" },
+          { x: 900, y: 560, plane: "floor" },
+        ],
+        two,
+      );
+      const { spot, box } = groupFrame(two, wide);
+      expect(spot.plane).toBe("page");
+      expect(box.minX).toBeCloseTo(seenBox(two)(wide[0]).minX, 9);
+      expect(box.maxX).toBeCloseTo(seenBox(two)(wide[1]).maxX, 9);
+    });
+
+    it("stop together where one of them can't go on", () => {
+      const [near, , far] = row(rows[3]);
+      const objects = [near, far];
+      // the far one goes so far forward that the near one passes the viewer
+      const to = drag(one, far, far, { x: far.x, y: 590 });
+      const after = placed(objects, moveTogether(one, objects, far, to));
+      expect(after[1].y).toBeGreaterThan(far.y + 10);
+      expect(after[1].y).toBeLessThan(580);
+      expect(after[0].scale).toBeGreaterThan(50);
+      expect(after[0].scale).toBeLessThanOrEqual(100);
+      const [a, b] = [objects, after].map(([n, f]) => inRoom(n, f, one));
+      expect(b.size).toBeCloseTo((a.size * after[1].scale) / far.scale, 4);
+
+      // on a floor, scaling the canvas up can't take them over the horizon
+      const [page] = load([{ x: 600, y: 60 }], one);
+      const all = [near, far, page];
+      const frame = groupFrame(one, all);
+      const [anchor] = cornersOf(frame.box);
+      const shrunk = placed(all, scaleTogether(one, all, frame, anchor, 0.01));
+      const k = shrunk[2].scale / page.scale;
+      expect(k).toBeGreaterThan(0.1);
+      expect(shrunk[0].scale / near.scale).toBeCloseTo(k, 6);
+      expect(shrunk[0].y).toBeCloseTo(lerp(anchor, near, k).y, 5);
+      expect(shrunk[0].y).toBeGreaterThan(one.y);
+      expect(shrunk[1].y).toBeGreaterThan(one.y);
+
+      // nor can following something else
+      const up = { ...page, y: page.y - 400 };
+      const [a2, , c2] = placed(all, moveTogether(one, all, page, up));
+      expect(a2.y).toBeGreaterThan(one.y);
+      expect(a2.y).toBeLessThan(near.y - 200);
+      expect(c2.y - page.y).toBeCloseTo(a2.y - near.y, 5);
+    });
+
+    it("never get lost, whatever is done to them", () => {
+      const next = random(11);
+      const pick = <T>(list: readonly T[]) =>
+        list[Math.floor(next() * list.length)];
+      for (let round = 0; round < 60; round++) {
+        const p = pick([one, two]);
+        let objects = load(
+          Array.from({ length: 4 }, () => ({
+            x: next() * 800,
+            // not on the horizon, where a floor is neither above nor below
+            y: next() < 0.4 ? next() * 230 : 250 + next() * 350,
+            plane: pick(["page", "left", "right", "floor"]),
+            scale: 0.2 + next(),
+            rotation: next() * 360,
+          })),
+          p,
+        );
+        const sides = objects.map((o) => Math.sign(o.y - p.y));
+        for (let i = 0; i < 15; i++) {
+          const lead = pick(objects);
+          const frame = groupFrame(p, objects);
+          const to = { x: next() * 1200 - 200, y: next() * 900 - 150 };
+          const places =
+            next() < 0.5
+              ? moveTogether(p, objects, lead, drag(p, lead, lead, to))
+              : scaleTogether(
+                  p,
+                  objects,
+                  frame,
+                  pick(cornersOf(frame.box)),
+                  0.01 + next() * 3,
+                );
+          objects = placed(objects, places);
+          objects.forEach((o, j) => {
+            expect(Number.isFinite(o.x + o.y)).toBe(true);
+            expect(o.scale).toBeGreaterThan(0.000999);
+            expect(o.scale).toBeLessThan(100.001);
+            if (o.plane === "floor")
+              expect(Math.sign(o.y - p.y)).toBe(sides[j]);
+          });
+        }
+      }
+    });
+  });
+});
+
+describe("the selection", () => {
+  const store = useStore.getState;
+  const names = () =>
+    store().selectedIds.map(
+      (id) => store().doc.objects.find((o) => o.id === id)?.name,
+    );
+  const idOf = (name: string) =>
+    store().doc.objects.find((o) => o.name === name)!.id;
+  const load = () =>
+    store().loadDocument(
+      parseDoc({
+        objects: ["a", "b", "c"].map((name, i) => ({
+          name,
+          shape: rect,
+          x: 100 * i,
+          y: 50,
+        })),
+      })!,
+    );
+
+  it("holds one or more objects that exist", () => {
+    load();
+    expect(store().selectedIds).toEqual([]);
+    store().select([idOf("b")]);
+    expect(onlySelected(store())?.name).toBe("b");
+    store().selectPoint(0);
+    // the same object again keeps its point, others don't
+    store().select([idOf("b")]);
+    expect(store().selectedPoint).toBe(0);
+    store().select([idOf("b"), idOf("a"), "gone"]);
+    expect(names()).toEqual(["b", "a"]);
+    expect(store().selectedPoint).toBe(null);
+    expect(onlySelected(store())).toBe(undefined);
+    store().selectPoint(1);
+    load();
+    expect(store().selectedIds).toEqual([]);
+    expect(store().selectedPoint).toBe(null);
+  });
+
+  it("is deleted, brought back and duplicated as one", () => {
+    load();
+    store().select([idOf("b"), idOf("a")]);
+    store().removeObjects(store().selectedIds);
+    expect(store().doc.objects.map((o) => o.name)).toEqual(["c"]);
+    expect(store().selectedIds).toEqual([]);
+    store().undo();
+    store().select([idOf("b"), idOf("a")]);
+    store().duplicateObjects(store().selectedIds);
+    // in front of the originals and in the same order
+    expect(store().doc.objects.map(({ name, x, y }) => [name, x, y])).toEqual([
+      ["a", 0, 50],
+      ["b", 100, 50],
+      ["a copy", 20, 70],
+      ["b copy", 120, 70],
+      ["c", 200, 50],
+    ]);
+    expect(names()).toEqual(["a copy", "b copy"]);
+    store().undo();
+    expect(store().doc.objects).toHaveLength(3);
+    expect(store().selectedIds).toEqual([]);
+  });
+
+  it("moves without the hidden ones, in one step to undo", () => {
+    load();
+    store().updateObject(idOf("b"), (o) => void (o.visible = false));
+    const before = store().doc;
+    store().select(before.objects.map((o) => o.id));
+    for (const by of [5, 10])
+      store().placeSelected(
+        (perspective, objects) =>
+          moveTogether(perspective, objects, objects[0], {
+            x: by,
+            y: 50,
+            scale: 1,
+          }),
+        "drag:test",
+      );
+    expect(store().doc.objects.map((o) => o.x)).toEqual([10, 100, 210]);
+    store().undo();
+    expect(store().doc).toBe(before);
+    // nor does it hold up the copies
+    store().select(before.objects.map((o) => o.id));
+    store().change((doc) => {
+      Object.assign(doc.objects[1], {
+        plane: "floor",
+        y: doc.perspective.y - 9,
+      });
+    });
+    store().duplicateObjects(store().selectedIds);
+    expect(
+      store()
+        .doc.objects.slice(3)
+        .map((o) => o.x),
+    ).toEqual([20, expect.any(Number), 220]);
+    // a hidden one on its own can still be moved with the arrow keys
+    const { objects } = before;
+    expect(toMove(objects, [idOf("b")])).toEqual([objects[1]]);
   });
 });

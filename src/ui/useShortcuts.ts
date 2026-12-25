@@ -1,7 +1,8 @@
 import { useEffect } from "react";
+import { leaderOf, moveTogether } from "../core/group";
 import { nudge } from "../core/perspective";
 import { removePoint } from "../core/spline";
-import { useStore } from "../state/store";
+import { onlySelected, useStore } from "../state/store";
 import { TOOLS } from "./tools";
 
 export function useShortcuts() {
@@ -29,7 +30,15 @@ export function useShortcuts() {
       }
       if (mod && key === "d") {
         e.preventDefault();
-        if (s.selectedId) s.duplicateObject(s.selectedId);
+        s.duplicateObjects(s.selectedIds);
+        return;
+      }
+      if (mod && key === "a") {
+        e.preventDefault();
+        // changing tools would throw away the points drawn so far
+        if (s.tool === "pen" || s.tool === "curve") return;
+        s.setTool("select");
+        s.select(s.doc.objects.filter((o) => o.visible).map((o) => o.id));
         return;
       }
       if (mod && key === "0") {
@@ -39,10 +48,11 @@ export function useShortcuts() {
       }
       if (mod || e.altKey) return;
 
-      if ((key === "delete" || key === "backspace") && s.selectedId) {
+      const hasSelection = s.selectedIds.length > 0;
+      if ((key === "delete" || key === "backspace") && hasSelection) {
         e.preventDefault();
         // with a path point selected, Delete removes that point, not the object
-        const o = s.doc.objects.find((o) => o.id === s.selectedId);
+        const o = onlySelected(s);
         const point = s.selectedPoint;
         if (o?.shape.kind === "spline" && point !== null) {
           if (point < o.shape.points.length) {
@@ -54,30 +64,26 @@ export function useShortcuts() {
           s.selectPoint(null);
           return;
         }
-        s.removeObject(s.selectedId);
+        s.removeObjects(s.selectedIds);
         return;
       }
       if (key === "escape") {
         if (s.tool !== "select") s.setTool("select");
         else if (s.selectedPoint !== null) s.selectPoint(null);
-        else s.select(null);
+        else s.select([]);
         return;
       }
-      if (key.startsWith("arrow") && s.selectedId) {
+      if (key.startsWith("arrow") && hasSelection) {
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;
         const dx =
           key === "arrowleft" ? -step : key === "arrowright" ? step : 0;
         const dy = key === "arrowup" ? -step : key === "arrowdown" ? step : 0;
-        s.updateObject(
-          s.selectedId,
-          (o) =>
-            void Object.assign(
-              o,
-              nudge(s.doc.perspective, o, { x: dx, y: dy }),
-            ),
-          `${s.selectedId}:nudge`,
-        );
+        s.placeSelected((perspective, objects) => {
+          const lead = leaderOf(perspective, objects);
+          const to = nudge(perspective, lead, { x: dx, y: dy });
+          return moveTogether(perspective, objects, lead, to);
+        }, `${s.selectedIds.join()}:nudge`);
         return;
       }
       if (key === "h") {

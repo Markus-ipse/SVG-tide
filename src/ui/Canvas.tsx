@@ -17,7 +17,24 @@ import {
   piecePaint,
   rotateAboutCenter,
 } from "../core/evaluate";
-import { BBox, Piece, bounds, pathData, polyline } from "../core/geometry";
+import {
+  BBox,
+  Piece,
+  bboxHeight,
+  bboxWidth,
+  bounds,
+  pathData,
+  polyline,
+} from "../core/geometry";
+import {
+  GroupFrame,
+  cornersOf,
+  groupFrame,
+  growth,
+  moveTogether,
+  scaleTogether,
+  seenBox,
+} from "../core/group";
 import {
   GuideLine,
   MIN_SPREAD,
@@ -62,9 +79,17 @@ import {
   toRadians,
 } from "../core/vec";
 import { getModifier } from "../modifiers";
-import { Tool, useStore } from "../state/store";
+import {
+  Tool,
+  onlySelected,
+  useSelectedObject,
+  toMove,
+  useToMove,
+  useStore,
+} from "../state/store";
+import { GroupOverlay } from "./GroupOverlay";
 import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
-import { SelectionOverlay } from "./SelectionOverlay";
+import { ACCENT, SelectionOverlay } from "./SelectionOverlay";
 import {
   DepthHandleInfo,
   depthHandles,
@@ -72,6 +97,7 @@ import {
 } from "./depthHandles";
 import { draggedShape, shapeOnPlane, snap } from "./drawnShape";
 import { focusTextField } from "./focus";
+import { toggled } from "./selection";
 
 type Drag =
   | {
@@ -83,12 +109,37 @@ type Drag =
     }
   | {
       kind: "move";
-      id: string;
       key: string;
-      from: Placement;
+      /** The one that was grabbed, and everything that moves, as they were. */
+      lead: SceneObject;
+      objects: SceneObject[];
       start: Vec;
       /** The spot that follows the pointer (`heldAt`). */
       held: Vec;
+      /**
+       * Until the pointer has left this spot on the screen it is a click, which
+       * moves nothing and selects `ids`. Null when it moves right away.
+       */
+      click: { at: Vec; ids: string[] } | null;
+    }
+  | {
+      kind: "scale";
+      key: string;
+      objects: SceneObject[];
+      frame: GroupFrame;
+      toFrame: Pose["toLocal"];
+      /** The corner that is pulled, and the opposite one, which stays. */
+      corner: Vec;
+      anchor: Vec;
+      /** Corner minus pointer at the start. */
+      grab: Vec;
+    }
+  | {
+      /** A box drawn on the empty canvas selects what is inside. */
+      kind: "marquee";
+      start: Vec;
+      /** What was selected and stays so. */
+      ids: string[];
     }
   | {
       kind: "resize";
@@ -142,6 +193,9 @@ type Drag =
 
 /** How many screen pixels away still counts as on a guide or the horizon. */
 const NEAR = 8;
+
+/** Screen pixels the pointer can stray before a click becomes a drag. */
+const CLICK_SLACK = 4;
 
 /** Tools that collect clicked points until Enter, a double-click or closing. */
 const isPointTool = (tool: Tool) => tool === "pen" || tool === "curve";
@@ -248,6 +302,7 @@ const ObjectView = memo(function ObjectView({
       geometry,
       object.effects,
       object.rotation,
+      object.scale,
       style.stroke,
       style.strokeWidth,
     ],
@@ -274,7 +329,10 @@ const ObjectView = memo(function ObjectView({
         d={pieces.map((p) => p.d).join("")}
         fill="none"
         stroke="transparent"
-        strokeWidth={Math.max(style.stroke ? style.strokeWidth : 0, 10 / zoom)}
+        strokeWidth={Math.max(
+          style.stroke ? style.strokeWidth * scale : 0,
+          10 / zoom,
+        )}
         pointerEvents="stroke"
       />
     </g>
@@ -288,6 +346,7 @@ export function Canvas() {
   const [panning, setPanning] = useState(false);
   const [pen, setPen] = useState<Vec[]>([]);
   const [cursor, setCursor] = useState<Vec | null>(null);
+  const [marquee, setMarquee] = useState<BBox | null>(null);
   const [guides, setGuides] = useState<GuideLine[]>([]);
   /** The last Pen/Curve press, in screen pixels and milliseconds. */
   const penPress = useRef({ x: 0, y: 0, time: -Infinity });
@@ -296,8 +355,8 @@ export function Canvas() {
   const view = useStore((s) => s.view);
   const viewport = useStore((s) => s.viewport);
   const tool = useStore((s) => s.tool);
-  const selectedId = useStore((s) => s.selectedId);
-  const selected = doc.objects.find((o) => o.id === selectedId);
+  const group = useToMove();
+  const selected = useSelectedObject();
 
   const toCanvas = (e: { clientX: number; clientY: number }): Vec => {
     const rect = svgRef.current!.getBoundingClientRect();
@@ -434,7 +493,7 @@ export function Canvas() {
       if (pen.length) finishPen(pen, false);
       return;
     }
-    const object = store.doc.objects.find((o) => o.id === store.selectedId);
+    const object = onlySelected(store);
     if (store.tool !== "select" || object?.shape.kind !== "spline") return;
     const target = e.target as Element;
     const handle = target.closest<SVGElement>("[data-point]");
@@ -627,7 +686,27 @@ export function Canvas() {
       return;
     }
 
-    const current = store.doc.objects.find((o) => o.id === store.selectedId);
+    const groupCorner = target.closest<SVGElement>("[data-group-corner]");
+    if (groupCorner) {
+      const objects = toMove(store.doc.objects, store.selectedIds);
+      const frame = groupFrame(perspective, objects);
+      const { toLocal } = poseOf(perspective, frame.spot);
+      const index = Number(groupCorner.dataset.groupCorner);
+      const corners = cornersOf(frame.box);
+      drag.current = {
+        kind: "scale",
+        key: nextKey(),
+        objects,
+        frame,
+        toFrame: toLocal,
+        corner: corners[index],
+        anchor: corners[(index + 2) % 4],
+        grab: sub(corners[index], toLocal(point)),
+      };
+      return;
+    }
+
+    const current = onlySelected(store);
     const handle = target.closest<SVGElement>("[data-handle]");
     const gizmo = target.closest<SVGElement>("[data-gizmo]");
 
@@ -721,20 +800,42 @@ export function Canvas() {
     const hit =
       target.closest<SVGElement>("[data-object-id]")?.dataset.objectId;
     const object = store.doc.objects.find((o) => o.id === hit);
-    if (object) {
-      store.select(object.id);
-      store.selectPoint(null);
-      drag.current = {
-        kind: "move",
-        id: object.id,
-        key: nextKey(),
-        from: object,
-        start: point,
-        held: heldAt(object, point, store.doc.perspective),
-      };
-    } else {
-      store.select(null);
+    const isAdding = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (!object) {
+      const ids = isAdding ? store.selectedIds : [];
+      store.select(ids);
+      drag.current = { kind: "marquee", start: point, ids };
+      return;
     }
+    const isSelected = store.selectedIds.includes(object.id);
+    // pressing on one of several keeps them, to drag them all; only when it
+    // turns out to be a click it changes what is selected
+    const ids = isSelected
+      ? store.selectedIds
+      : isAdding
+        ? [...store.selectedIds, object.id]
+        : [object.id];
+    store.select(ids);
+    store.selectPoint(null);
+    drag.current = {
+      kind: "move",
+      key: nextKey(),
+      lead: object,
+      objects: toMove(store.doc.objects, ids),
+      start: point,
+      held: heldAt(object, point, perspective),
+      click:
+        isAdding || ids.length > 1
+          ? {
+              at: { x: e.clientX, y: e.clientY },
+              ids: !isSelected
+                ? ids
+                : isAdding
+                  ? toggled(ids, object.id)
+                  : [object.id],
+            }
+          : null,
+    };
   };
 
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -753,18 +854,58 @@ export function Canvas() {
         });
         break;
       case "move": {
+        const at = { x: e.clientX, y: e.clientY };
+        if (d.click && distance(d.click.at, at) < CLICK_SLACK) break;
+        d.click = null;
         // on a wall or floor it slides along it, so it gets smaller further off
         const { perspective } = store.doc;
         const next = dragObject(
           perspective,
-          d.from,
+          d.lead,
           d.held,
           add(d.held, sub(point, d.start)),
           e.shiftKey,
         );
-        if (planeIn(perspective, d.from.plane) === "page")
+        if (planeIn(perspective, d.lead.plane) === "page")
           Object.assign(next, snap(next));
-        store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
+        store.placeSelected(
+          () => moveTogether(perspective, d.objects, d.lead, next),
+          d.key,
+        );
+        break;
+      }
+      case "scale": {
+        const p = add(d.toFrame(point), d.grab);
+        // in steps that are still finer than a pixel
+        const grow = Math.round(growth(d.anchor, d.corner, p) * 1000) / 1000;
+        store.placeSelected(
+          (perspective) =>
+            scaleTogether(
+              perspective,
+              d.objects,
+              d.frame,
+              d.anchor,
+              Math.max(0.01, grow),
+            ),
+          d.key,
+        );
+        break;
+      }
+      case "marquee": {
+        const box = bounds([[polyline([d.start, point], false)]]);
+        const { perspective, objects } = store.doc;
+        const inside = objects.filter((o) => {
+          if (!o.visible || d.ids.includes(o.id)) return false;
+          const seen = seenBox(perspective)(o);
+          return (
+            seen.minX >= box.minX &&
+            seen.maxX <= box.maxX &&
+            seen.minY >= box.minY &&
+            seen.maxY <= box.maxY
+          );
+        });
+        setMarquee(box);
+        store.select([...d.ids, ...inside.map((o) => o.id)]);
         break;
       }
       case "resize": {
@@ -909,9 +1050,12 @@ export function Canvas() {
     const d = drag.current;
     drag.current = null;
     setPanning(false);
+    setMarquee(null);
     if (d) setGuides([]);
-    if (d?.kind !== "create") return;
     const store = useStore.getState();
+    if (d?.kind === "move" && d.click && e.type !== "pointercancel")
+      store.select(d.click.ids);
+    if (d?.kind !== "create") return;
     const made = store.doc.objects.find((o) => o.id === d.id);
     const size = made ? shapeBounds(made.shape) : null;
     // also catches short drags that snapped back to nothing at high zoom
@@ -1014,6 +1158,22 @@ export function Canvas() {
       {selected && selected.visible && tool === "select" && (
         <SelectionOverlay object={selected} zoom={view.zoom} />
       )}
+      {!selected && group.some((o) => o.visible) && tool === "select" && (
+        <GroupOverlay objects={group} zoom={view.zoom} />
+      )}
+      {marquee && (
+        <rect
+          x={marquee.minX}
+          y={marquee.minY}
+          width={bboxWidth(marquee)}
+          height={bboxHeight(marquee)}
+          fill={ACCENT}
+          fillOpacity={0.08}
+          stroke={ACCENT}
+          strokeWidth={px}
+          pointerEvents="none"
+        />
+      )}
 
       {penPreview.length > 0 && (
         <g pointerEvents="none">
@@ -1029,7 +1189,7 @@ export function Canvas() {
                 : polyline(penPreview, false),
             ])}
             fill="none"
-            stroke="#f97316"
+            stroke={ACCENT}
             strokeWidth={1.5 * px}
           />
           {pen.map((p, i) => (
@@ -1039,7 +1199,7 @@ export function Canvas() {
               cy={p.y}
               r={(i === 0 ? 5 : 3) * px}
               fill="#fff"
-              stroke="#f97316"
+              stroke={ACCENT}
               strokeWidth={1.5 * px}
             />
           ))}

@@ -405,7 +405,7 @@ export function slide(
  * wall (the vanishing point was moved across it), or on a floor level with the
  * viewer's eyes (the horizon was). There would be no way back from those.
  */
-const isMovedFreely = (
+export const isMovedFreely = (
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y" | "scale">,
 ) => {

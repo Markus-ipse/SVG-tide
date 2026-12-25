@@ -432,7 +432,18 @@ function PerspectiveFields() {
 
 export function PropertiesPanel() {
   const object = useSelectedObject();
+  const count = useStore((s) => s.selectedIds.length);
   const perspective = useStore((s) => s.doc.perspective);
+  if (count > 1)
+    return (
+      <Section title={`${count} objects selected`}>
+        <p className="py-1 text-xs leading-relaxed text-neutral-500">
+          Drag one of them to move them all, or a corner of the box to scale
+          them. Shift + click adds or removes an object. Select a single one to
+          change its settings.
+        </p>
+      </Section>
+    );
   if (!object)
     return (
       <>

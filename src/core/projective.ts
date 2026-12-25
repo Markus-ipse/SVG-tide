@@ -301,6 +301,15 @@ export function mapProjective(
   m: Projective,
   scale: number,
 ): Geometry {
+  const [, , , , , , slopeX, slopeY, weight] = m;
+  // seen straight on it only changes size: quicker, as nothing bends
+  if (slopeX === 0 && slopeY === 0 && weight > MIN_WEIGHT)
+    return geometry.map((piece) =>
+      piece.map((sub) => ({
+        ...mapSubpath(sub, (p) => seenAt(lift(m, p))),
+        strokeScale: scale / weight,
+      })),
+    );
   const room = roomFor(geometry);
   return geometry.flatMap((piece) => {
     const lifted = piece.map((s) => mapSubpath(s, (p) => lift(m, p)));

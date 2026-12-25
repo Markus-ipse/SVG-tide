@@ -1,4 +1,5 @@
 import { produce } from "immer";
+import { useMemo } from "react";
 import { create } from "zustand";
 import { demoDoc } from "../core/demo";
 import {
@@ -15,7 +16,14 @@ import {
 import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { bounds } from "../core/geometry";
-import { Plane, planeIn, slide, vanishingPoints } from "../core/perspective";
+import { Position, leaderOf, moveTogether } from "../core/group";
+import {
+  Perspective,
+  Plane,
+  planeIn,
+  slide,
+  vanishingPoints,
+} from "../core/perspective";
 import { createId } from "../core/random";
 import { getModifier } from "../modifiers";
 import { extrude } from "../modifiers/extrude";
@@ -49,7 +57,8 @@ const COALESCE_MS = 1200;
 
 interface State {
   doc: Doc;
-  selectedId: string | null;
+  /** In the order they were selected. With more than one, they act together. */
+  selectedIds: string[];
   /** Index of the selected point of a selected path, for point editing. */
   selectedPoint: number | null;
   tool: Tool;
@@ -71,7 +80,7 @@ interface State {
   undo(): void;
   redo(): void;
 
-  select(id: string | null): void;
+  select(ids: string[]): void;
   selectPoint(index: number | null): void;
   setTool(tool: Tool): void;
   setView(view: View): void;
@@ -86,8 +95,16 @@ interface State {
     key?: string,
   ): void;
   addObject(object: SceneObject, key?: string): void;
-  removeObject(id: string): void;
-  duplicateObject(id: string): void;
+  removeObjects(ids: string[]): void;
+  duplicateObjects(ids: string[]): void;
+  /** Put what `toMove` gives where `place` says, as one edit. */
+  placeSelected(
+    place: (
+      perspective: Perspective,
+      objects: SceneObject[],
+    ) => Map<SceneObject, Position>,
+    key?: string,
+  ): void;
   moveObject(from: number, to: number): void;
 
   /** Show or hide the perspective guides, and snapping with them. */
@@ -142,6 +159,13 @@ function loadInitialDoc(): Doc {
 
 const find = (doc: Doc, id: string) => doc.objects.find((o) => o.id === id);
 
+/** The selection without objects that are gone. */
+const stillIn = (doc: Doc, ids: string[]) =>
+  ids.every((id) => find(doc, id)) ? ids : ids.filter((id) => find(doc, id));
+
+const isSame = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
 const NO_BOUNDS = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
 const move = <T>(list: T[], from: number, to: number) => {
@@ -159,7 +183,7 @@ const move = <T>(list: T[], from: number, to: number) => {
 
 export const useStore = create<State>((set, get) => ({
   doc: loadInitialDoc(),
-  selectedId: null,
+  selectedIds: [],
   selectedPoint: null,
   tool: "select",
   drawPlane: "right",
@@ -186,8 +210,7 @@ export const useStore = create<State>((set, get) => ({
         future: [],
         coalesceKey: key ?? null,
         coalesceAt: now,
-        selectedId:
-          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+        selectedIds: stillIn(doc, s.selectedIds),
       };
     });
   },
@@ -201,8 +224,7 @@ export const useStore = create<State>((set, get) => ({
         past: s.past.slice(0, -1),
         future: [s.doc, ...s.future],
         coalesceKey: null,
-        selectedId:
-          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+        selectedIds: stillIn(doc, s.selectedIds),
         // the points may have changed under the old index
         selectedPoint: null,
       };
@@ -218,19 +240,21 @@ export const useStore = create<State>((set, get) => ({
         past: [...s.past, s.doc],
         future: s.future.slice(1),
         coalesceKey: null,
-        selectedId:
-          s.selectedId && find(doc, s.selectedId) ? s.selectedId : null,
+        selectedIds: stillIn(doc, s.selectedIds),
         // the points may have changed under the old index
         selectedPoint: null,
       };
     });
   },
 
-  select: (id) =>
-    set((s) => ({
-      selectedId: id,
-      selectedPoint: id === s.selectedId ? s.selectedPoint : null,
-    })),
+  select: (ids) =>
+    set((s) => {
+      // a drag can end after what it started with was deleted
+      const selectedIds = stillIn(s.doc, ids);
+      return isSame(selectedIds, s.selectedIds)
+        ? s
+        : { selectedIds, selectedPoint: null };
+    }),
   selectPoint: (index) => set({ selectedPoint: index }),
   setTool: (tool) => set({ tool, selectedPoint: null }),
   setView: (view) => set({ view }),
@@ -286,33 +310,55 @@ export const useStore = create<State>((set, get) => ({
     get().change((doc) => {
       doc.objects.push(object);
     }, key);
-    set({ selectedId: object.id, selectedPoint: null });
+    get().select([object.id]);
   },
 
-  removeObject(id) {
-    if (!find(get().doc, id)) return;
+  removeObjects(ids) {
     get().change((doc) => {
-      doc.objects = doc.objects.filter((o) => o.id !== id);
+      if (ids.some((id) => find(doc, id)))
+        doc.objects = doc.objects.filter((o) => !ids.includes(o.id));
     });
   },
 
-  duplicateObject(id) {
-    const source = find(get().doc, id);
-    if (!source) return;
-    const copy: SceneObject = {
-      ...structuredClone(source),
-      // along its plane, by its own measure: on the canvas the same step can be
-      // a long way near the horizon
-      ...slide(get().doc.perspective, source, { x: 20, y: 20 }),
-      id: createId(),
-      name: `${source.name} copy`,
-    };
-    copy.modifiers.forEach((m) => (m.id = createId()));
-    copy.effects.forEach((e) => (e.id = createId()));
-    get().change((doc) => {
-      doc.objects.splice(doc.objects.indexOf(find(doc, id)!) + 1, 0, copy);
+  duplicateObjects(ids) {
+    const { perspective, objects } = get().doc;
+    const sources = objects.filter((o) => ids.includes(o.id));
+    if (!sources.length) return;
+    // along its plane, by its own measure: on the canvas the same step can be
+    // a long way near the horizon
+    const aside = (o: SceneObject) => slide(perspective, o, { x: 20, y: 20 });
+    const together = toMove(objects, ids);
+    const lead = leaderOf(perspective, together);
+    const places = moveTogether(perspective, together, lead, aside(lead));
+    const copies = sources.map((source): SceneObject => {
+      const copy = {
+        ...structuredClone(source),
+        ...(places.get(source) ?? aside(source)),
+        id: createId(),
+        name: `${source.name} copy`,
+      };
+      copy.modifiers.forEach((m) => (m.id = createId()));
+      copy.effects.forEach((e) => (e.id = createId()));
+      return copy;
     });
-    set({ selectedId: copy.id, selectedPoint: null });
+    // together in front of the originals, so that they look the same
+    const front = objects.indexOf(sources[sources.length - 1]);
+    get().change((doc) => {
+      doc.objects.splice(front + 1, 0, ...copies);
+    });
+    get().select(copies.map((o) => o.id));
+  },
+
+  placeSelected(place, key) {
+    const { doc, selectedIds } = get();
+    const objects = toMove(doc.objects, selectedIds);
+    if (!objects.length) return;
+    const places = new Map(
+      [...place(doc.perspective, objects)].map(([{ id }, at]) => [id, at]),
+    );
+    get().change((draft) => {
+      for (const o of draft.objects) Object.assign(o, places.get(o.id));
+    }, key);
   },
 
   moveObject(from, to) {
@@ -458,7 +504,7 @@ export const useStore = create<State>((set, get) => ({
     get().change((draft) => {
       Object.assign(draft, doc);
     });
-    set({ selectedId: null, selectedPoint: null });
+    set({ selectedIds: [], selectedPoint: null });
     get().fitView();
   },
 }));
@@ -480,9 +526,30 @@ useStore.subscribe((state, previous) => {
   }, 300);
 });
 
-export const useSelectedObject = () =>
-  useStore((s) =>
-    s.selectedId ? s.doc.objects.find((o) => o.id === s.selectedId) : undefined,
-  );
+/** The selected object, when it is the only one. */
+export const onlySelected = ({
+  doc,
+  selectedIds: [id, ...others],
+}: Pick<State, "doc" | "selectedIds">): SceneObject | undefined =>
+  others.length ? undefined : find(doc, id);
+
+export const useSelectedObject = () => useStore(onlySelected);
+
+/**
+ * The selected objects that are moved and scaled together, back to front.
+ * Hidden ones stay where they are, or they would hold up the others or end up
+ * somewhere without anyone noticing.
+ */
+export function toMove(objects: SceneObject[], ids: string[]): SceneObject[] {
+  const selected = objects.filter((o) => ids.includes(o.id));
+  const visible = selected.filter((o) => o.visible);
+  return visible.length ? visible : selected;
+}
+
+export function useToMove(): SceneObject[] {
+  const objects = useStore((s) => s.doc.objects);
+  const ids = useStore((s) => s.selectedIds);
+  return useMemo(() => toMove(objects, ids), [objects, ids]);
+}
 
 export { DEFAULT_STYLE, emptyDoc };

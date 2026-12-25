@@ -193,6 +193,7 @@ export function objectFilter(
       maxY: box.maxY + s,
     },
     o.rotation,
+    o.scale,
   );
 }
 

@@ -1,7 +1,7 @@
 import type { ModifierInstance } from "../core/document";
 import { BBox } from "../core/geometry";
 import { getEffect } from "./index";
-import { FilterPrimitive } from "./types";
+import { EffectDef, FilterPrimitive, Params } from "./types";
 
 /** A complete `<filter>`: region in the object's local units plus its primitives. */
 export interface FilterSpec {
@@ -34,33 +34,53 @@ const tidy = (p: FilterPrimitive): FilterPrimitive => ({
 });
 
 /**
+ * An effect's settings on something seen at `scale`: lengths (in px) shrink and
+ * grow with it, like its outline, but not beyond what can be set by hand.
+ */
+const seenParams = (def: EffectDef, params: Params, scale: number): Params => {
+  const seen = { ...params };
+  for (const field of def.fields) {
+    const value = seen[field.key];
+    if (field.type !== "number" || field.suffix !== "px") continue;
+    if (typeof value !== "number" || scale === 1) continue;
+    const { min = -Infinity, max = Infinity } = field;
+    seen[field.key] = Math.min(max, Math.max(min, value * scale));
+  }
+  return seen;
+};
+
+/**
  * The filter for an object's enabled effects, chained in list order (each
  * reads the previous one's result), or null when there is nothing to apply.
  * `bbox` is the evaluated geometry's bounds (stroke included); the region is
  * padded by every effect's reach, because SVG clips filters to a box around
- * the object, which would cut off large blurs and distant shadows.
+ * the object, which would cut off large blurs and distant shadows. `scale` is
+ * the object's.
  */
 export function buildFilter(
   effects: ModifierInstance[],
   bbox: BBox,
   rotation: number,
+  scale = 1,
 ): FilterSpec | null {
   const active = effects
     .filter((e) => e.enabled)
-    .map((e) => ({ def: getEffect(e.type), params: e.params }))
-    .filter((e) => e.def !== undefined);
+    .flatMap((e) => {
+      const def = getEffect(e.type);
+      return def ? [{ def, params: seenParams(def, e.params, scale) }] : [];
+    });
   if (active.length === 0 || !Number.isFinite(bbox.minX)) return null;
   const primitives: FilterPrimitive[] = [];
   let pad = 1;
   active.forEach(({ def, params }, i) => {
     primitives.push(
-      ...def!.build(params, {
+      ...def.build(params, {
         input: i === 0 ? "SourceGraphic" : `fx${i - 1}`,
         result: `fx${i}`,
         rotation,
       }),
     );
-    pad += Math.max(0, def!.extent(params));
+    pad += Math.max(0, def.extent(params));
   });
   pad = Math.min(pad, MAX_FILTER_PAD);
   return {
