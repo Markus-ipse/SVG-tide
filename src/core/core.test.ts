@@ -63,6 +63,8 @@ import {
   canMoveTo,
   clearOfEdge,
   furthestOffset,
+  MIN_SCALE,
+  isMovedFreely,
   moveTo,
   nudge,
   offEdge,
@@ -84,7 +86,7 @@ import {
   scaleTogether,
   seenBox,
 } from "./group";
-import { nearestCorner, seenCorners } from "./corners";
+import { moveToCorner, nearestCorner, seenCorners } from "./corners";
 import { projectGeometry } from "./project";
 import { MIN_WEIGHT, invertProjective, lift } from "./projective";
 import { addPoint, dropPoint, smoothSide, withLook } from "./sides";
@@ -2749,7 +2751,7 @@ describe("walls, floors and ceilings", () => {
     it("scale like a picture on the page, modifiers and outlines too", () => {
       const array = {
         type: "array",
-        params: { count: 3, relativeX: 0, constantX: 90 },
+        params: { count: 3, relativeX: 0, offsetX: 90 },
       };
       const before = load(
         [
@@ -3925,6 +3927,151 @@ describe("corners to snap to", () => {
     }));
     const curve = { ...bend, points: round, closed: true };
     expect(at({ ...wavy, shape: curve }).length).toBeLessThan(3);
+  });
+
+  const ORIGIN = { x: 0, y: 0 };
+  /** A line that ends at `p` and starts far away from everything. */
+  const lineTo = (p: Vec) => {
+    const line = polyline([{ x: 5000, y: -4000 }, p], false);
+    return load({ shape: { kind: "path", pieces: [[line]] }, x: 0, y: 0 });
+  };
+
+  it("moves an object until its corner meets another one", () => {
+    const o = load({});
+    const move = (moved: object, to: Vec, held: Vec = { x: 50, y: 25 }) =>
+      moveToCorner([lineTo(to)], persp, load(moved), held, 8);
+    // its bottom right corner is at 200, 100
+    const near = { x: 203.4, y: 95.7 };
+    const met = moveToCorner([lineTo(near)], persp, o, ORIGIN, 8)!;
+    expect(met.corner).toEqual(near);
+    expect(met.to.x).toBeCloseTo(103.4);
+    expect(met.to.y).toBeCloseTo(45.7);
+    expect(met.to.scale).toBe(1);
+    expect(move({}, { x: 206, y: 94 })).toBeNull();
+    // the closest of several
+    const close = { x: 98, y: 101 };
+    const both = [lineTo(near), lineTo(close), lineTo({ x: 95, y: 55 })];
+    const best = moveToCorner(both, persp, o, ORIGIN, 8);
+    expect(best?.corner).toEqual(close);
+
+    // something round is moved by the corners of its box, a text by none
+    const ellipse = { kind: "ellipse", cx: 50, cy: 25, rx: 50, ry: 25 };
+    expect(move({ shape: ellipse }, near)?.to.x).toBeCloseTo(103.4);
+    const text = load({ shape: newText() });
+    const [corner] = cornersOf(shapeBounds(text.shape));
+    const seen = add(text, corner);
+    expect(moveToCorner([lineTo(seen)], persp, text, ORIGIN, 8)).toBeNull();
+    expect(moveToCorner([text], persp, lineTo(seen), ORIGIN, 8)).toBeNull();
+
+    // The far end is half as big, so the rest moves twice as far as that, which
+    // is under the pointer.
+    const deep = { modifiers: [mod("extrude", { depth: 700 })] };
+    expect(move(deep, { x: 303, y: 143 })?.to.x).toBeCloseTo(106);
+    expect(move(deep, { x: 305, y: 143 })).toBeNull();
+    // hidden behind the front
+    expect(move(deep, { x: 251, y: 146 })).toBeNull();
+  });
+
+  it("moves objects exactly to a corner, along their own plane", () => {
+    let seed = 23;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    let [met, far] = [0, 0];
+    for (let round = 0; round < 600; round++) {
+      const points = round % 2 === 0 ? 1 : 2;
+      const plane = (
+        points === 1 ? ["page", "floor", "side"] : ["left", "right", "floor"]
+      )[round % 3];
+      const by = { ...persp, points, left: -300, right: 1100 } as Perspective;
+      const depth = round % 4 === 0 ? 0 : rnd(10, 200);
+      const o = parseDoc({
+        perspective: by,
+        objects: [
+          {
+            shape: { ...rect, x: -40, y: -30, width: 80, height: 60 },
+            x: rnd(50, 750),
+            y: rnd(20, 580),
+            scale: rnd(0.4, 1.2),
+            rotation: round % 5 === 0 ? rnd(0, 360) : 0,
+            plane,
+            modifiers: depth ? [mod("extrude", { depth })] : [],
+          },
+        ],
+      })!.objects[0];
+      const corners = seenCorners(o, by);
+      const corner = corners[Math.floor(rnd(0, corners.length))];
+      const label = `round ${round}, ${plane}`;
+      const reach = 8;
+      const stay = moveToCorner([lineTo(corner)], by, o, ORIGIN, reach);
+      // edge-on there is no way back, so there it doesn't slide
+      if (plane === "page" || !isMovedFreely(by, o))
+        expect(stay, label).not.toBeNull();
+      const to = add(corner, { x: rnd(-4, 4), y: rnd(-4, 4) });
+      const found = moveToCorner([lineTo(to)], by, o, ORIGIN, reach);
+      if (!found) continue;
+      met++;
+      expect(found.corner).toEqual(to);
+      const next = { ...o, ...found.to };
+      const off = seenCorners(next, by).map((p) => distance(p, to));
+      expect(Math.min(...off), label).toBeLessThan(2e-3);
+      expect(distance(next, o), label).toBeLessThanOrEqual(reach + 1e-9);
+      // back on the same wall or floor it is as big as it was
+      const back = moveTo(by, next, o);
+      expect(back.scale, label).toBeCloseTo(o.scale, 6);
+      const flat = poseOf(by, next).toCanvas;
+      const front = [-40, 40].flatMap((x) => [-30, 30].map((y) => ({ x, y })));
+      if (Math.min(...front.map((p) => distance(flat(p), to))) > 1) far++;
+    }
+    expect(met).toBeGreaterThan(400);
+    expect(far).toBeGreaterThan(80);
+  });
+
+  it("leaves an object where it is when it can't get to the corner", () => {
+    const move = (moved: object, to: Vec) =>
+      moveToCorner([lineTo(to)], persp, load(moved), ORIGIN, 8);
+    // further off it would be smaller than things can be
+    const small = { plane: "floor", x: 300, y: 400, scale: MIN_SCALE };
+    expect(move(small, { x: 300, y: 396 })).toBeNull();
+    const nearer = move(small, { x: 300, y: 404 })!;
+    expect(nearer.to.scale / MIN_SCALE).toBeCloseTo(164 / 160);
+    // a floor ends at the horizon, which is at 240
+    const far = { plane: "floor", x: 300, y: 243, scale: 0.5 };
+    expect(move(far, { x: 300, y: 242 })?.to.y).toBeCloseTo(242);
+    expect(move(far, { x: 300, y: 239 })).toBeNull();
+  });
+
+  it("moves something tall by its top, above the eyes of the viewer", () => {
+    const pillar = load({
+      plane: "floor",
+      x: 300,
+      y: 420,
+      modifiers: [mod("extrude", { depth: 260 })],
+    });
+    const high = seenCorners(pillar, persp).filter((p) => p.y < persp.y);
+    expect(high.length).toBeGreaterThan(0);
+    for (const p of high) {
+      const to = add(p, { x: 2, y: -1 });
+      const met = moveToCorner([lineTo(to)], persp, pillar, ORIGIN, 8)!;
+      expect(met.corner).toEqual(to);
+      // higher up on the canvas it is closer to the viewer
+      expect(met.to.y).toBeGreaterThan(420);
+    }
+  });
+
+  it("finds the closest corners among thousands of them", () => {
+    const row = (count: number, offset: object) =>
+      load({ modifiers: [mod("array", { count, relativeX: 0, ...offset })] });
+    // all copies within a few units, on top of each other
+    const a = row(500, { offsetX: 0.01, offsetY: 0.02 });
+    const b = { ...row(500, { offsetX: 0.02 }), x: a.x + 3.3, y: a.y + 2.2 };
+    const met = moveToCorner([b], persp, a, ORIGIN, 8)!;
+    const next = seenCorners({ ...a, ...met.to }, persp);
+    expect(Math.min(...next.map((p) => distance(p, met.corner)))).toBeLessThan(
+      1e-6,
+    );
+    expect(distance({ ...a, ...met.to }, a)).toBeLessThan(8);
   });
 
   it("draws shapes exactly from corner to corner, on every plane", () => {

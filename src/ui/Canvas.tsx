@@ -26,9 +26,10 @@ import {
   pathData,
   polyline,
 } from "../core/geometry";
-import { nearestCorner } from "../core/corners";
+import { moveToCorner, nearestCorner } from "../core/corners";
 import {
   GroupFrame,
+  Position,
   cornersOf,
   groupFrame,
   growth,
@@ -933,6 +934,12 @@ export function Canvas() {
         });
         break;
       case "move": {
+        // Escape and Delete let go of it
+        const isThere = store.doc.objects.some((o) => o.id === d.lead.id);
+        if (!isThere || !store.selectedIds.length) {
+          clearAim();
+          break;
+        }
         // on a wall or floor it slides along it, so it gets smaller further off
         const { perspective } = store.doc;
         const next = dragObject(
@@ -942,12 +949,30 @@ export function Canvas() {
           add(d.held, sub(point, d.start)),
           e.shiftKey,
         );
-        if (planeIn(perspective, d.lead.plane) === "page")
-          Object.assign(next, snap(next));
-        store.placeSelected(
-          () => moveTogether(perspective, d.objects, d.lead, next),
-          d.key,
-        );
+        const ids = new Set(d.objects.map((o) => o.id));
+        const met =
+          e.altKey || e.shiftKey
+            ? null
+            : moveToCorner(
+                store.doc.objects.filter((o) => !ids.has(o.id)),
+                perspective,
+                { ...d.lead, ...next },
+                poseOf(perspective, d.lead).toLocal(d.held),
+                NEAR / store.view.zoom,
+              );
+        const placesFor = (to: Position) =>
+          moveTogether(perspective, d.objects, d.lead, to);
+        let places = met && placesFor(met.to);
+        // when another one can't come along all the way there is no corner
+        if (places?.get(d.lead) !== met?.to) places = null;
+        setCorner(met && places ? met.corner : null);
+        if (!places) {
+          if (planeIn(perspective, d.lead.plane) === "page")
+            Object.assign(next, snap(next));
+          places = placesFor(next);
+        }
+        const found = places;
+        store.placeSelected(() => found, d.key);
         break;
       }
       case "scale": {

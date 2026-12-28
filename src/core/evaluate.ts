@@ -12,6 +12,7 @@ import { Geometry, Piece, bboxCenter, bounds, pathData } from "./geometry";
 import { Perspective, planeIn, poseOf, sceneFor, slide } from "./perspective";
 import { projectGeometry } from "./project";
 import { MIN_WEIGHT, invertProjective, lift } from "./projective";
+import { remember } from "./remember";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
 import { Vec, applyMat, rotation, scale, sub, toRadians } from "./vec";
@@ -70,6 +71,11 @@ export function evaluateStack(
   for (const { def, params } of active) geometry = def.apply(geometry, params);
   return geometry;
 }
+
+/** `evaluateStack`, remembering the result for what is only moved around. */
+export const stackOf = remember((shape: Shape) =>
+  remember((modifiers: ModifierInstance[]) => evaluateStack(shape, modifiers)),
+);
 
 /** The evaluated stack as the viewer sees it, in the object's local space. */
 export const drawnGeometry = (o: SceneObject, perspective: Perspective) =>

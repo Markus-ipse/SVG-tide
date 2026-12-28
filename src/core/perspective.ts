@@ -306,16 +306,18 @@ function planeAt(
   };
 }
 
+/** What a unit of depth does to a point of an object that faces the viewer. */
+const pageDepth = (perspective: Perspective, o: Vec): Lifted => ({
+  ...scale(sub(perspective, o), 1 / perspective.distance),
+  w: 1 / perspective.distance,
+});
+
 export function sceneFor(perspective: Perspective, o: Placement): Scene {
   const plane = planeAt(perspective, o);
   const angle = toRadians(o.rotation);
   const upright = compose(scaling(o.scale, o.scale), rotation(angle));
   const foot = plane?.foot ?? sub(perspective, o);
-  const depth = plane?.depth ?? {
-    x: foot.x / perspective.distance,
-    y: foot.y / perspective.distance,
-    w: 1 / perspective.distance,
-  };
+  const depth = plane?.depth ?? pageDepth(perspective, o);
   const turned = applyMat(rotation(-angle), depth);
   return {
     vanishing: applyMat(invert(upright), foot),
@@ -554,6 +556,34 @@ export function drag(
   return isFree
     ? { x: o.x + by.x, y: o.y + by.y, scale: o.scale }
     : slide(perspective, o, by);
+}
+
+/**
+ * The placement after moving the object along its plane until its local point
+ * `p`, at some depth, is seen at `to`. Null when there is no such place on the
+ * plane. It doesn't go past the limits for its scale, so `p` can end up short.
+ */
+export function bringTo(
+  perspective: Perspective,
+  o: Placement,
+  p: Vec,
+  depth: number,
+  to: Vec,
+): Pick<Placement, "x" | "y" | "scale"> | null {
+  const plane = planeAt(perspective, o);
+  if (plane && isMovedFreely(perspective, o)) return null;
+  // everything at this depth is on a plane of its own, seen from the same spot
+  const [a, b, c, d, e, f, g, h, i] = plane?.view ?? AS_IS;
+  const step = plane?.depth ?? pageDepth(perspective, o);
+  const far = depth * o.scale;
+  const [x0, y0, w0] = [c + far * step.x, f + far * step.y, i + far * step.w];
+  const layer: Projective = [a, b, x0, d, e, y0, g, h, w0];
+  const { x, y, w } = lift(invertProjective(layer), sub(to, o));
+  const at = { x: x / w, y: y / w };
+  // the same line of sight also goes on behind the viewer
+  if (!(lift(layer, at).w > 0)) return null;
+  const from = applyMat(rotation(toRadians(o.rotation)), scale(p, o.scale));
+  return slide(perspective, o, sub(at, from));
 }
 
 /** The placement after moving the origin to where `p` is seen. */

@@ -1,5 +1,5 @@
-import { ModifierInstance, SceneObject } from "./document";
-import { evaluateStack } from "./evaluate";
+import { SceneObject } from "./document";
+import { stackOf } from "./evaluate";
 import {
   BBox,
   Geometry,
@@ -24,7 +24,6 @@ import {
 } from "./perspective";
 import { projectGeometry } from "./project";
 import { remember } from "./remember";
-import { Shape } from "./shapes";
 import {
   Mat,
   Vec,
@@ -239,11 +238,6 @@ export function leaderOf<T extends Spot>(
 }
 
 // ---- the box around several objects ----------------------------------------
-
-/** The evaluated stack, kept while the object is only moved. */
-const stackOf = remember((shape: Shape) =>
-  remember((modifiers: ModifierInstance[]) => evaluateStack(shape, modifiers)),
-);
 
 /** An object's box on the canvas, with its modifiers and depth. */
 export const seenBox = remember((perspective: Perspective) =>
