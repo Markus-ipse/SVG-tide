@@ -36,10 +36,11 @@ import {
   mapProjective,
 } from "./projective";
 import { createId } from "./random";
+import { parseSides } from "./sides";
 import { MAX_TEXT_LENGTH } from "./text";
 import { MAX_SPLINE_POINTS, MIN_SPLINE_POINTS, SplinePoint } from "./spline";
 import { remember } from "./remember";
-import { Shape } from "./shapes";
+import { Shape, shapeToGeometry } from "./shapes";
 import { Vec } from "./vec";
 
 export interface Style {
@@ -137,6 +138,7 @@ function parseDepth(v: Raw): PieceDepth {
     far: Math.max(near, finite(v.far, near)),
     shade: finite(v.shade, 0, 0, 1),
     open: v.open === true,
+    sides: parseSides(v.sides),
   };
 }
 
@@ -161,6 +163,12 @@ function parseSubpath(v: unknown): Subpath | null {
     start,
     segments,
     closed: v.closed === true,
+    ...(Array.isArray(v.edges) && {
+      // the closing line of a closed outline has a number too
+      edges: v.edges
+        .slice(0, segments.length + 1)
+        .map((edge) => finite(edge, 0, 0)),
+    }),
     ...(isRecord(v.depth) ? { depth: parseDepth(v.depth) } : {}),
     ...(isRecord(v.side)
       ? {
@@ -282,6 +290,8 @@ function parseStackItem(
       if (typeof value === "boolean") params[field.key] = value;
     } else if (field.type === "color") {
       if (isHexColor(value)) params[field.key] = value;
+    } else if (field.type === "sides") {
+      params[field.key] = parseSides(value);
     } else if (field.options.some((o) => o.value === value)) {
       params[field.key] = value as string;
     }
@@ -432,15 +442,14 @@ export function moveToPlane(
     for (const p of shape.points)
       Object.assign(p, to.toLocal(from.toCanvas(p)));
   } else if (shape.kind === "path") {
+    // curves can be cut in two, which would number the edges after them anew
+    const pieces = shapeToGeometry(shape);
     const seen = from.scene.view?.flat ?? AS_IS;
     const back = invertProjective(to.scene.view?.flat ?? AS_IS);
-    shape.pieces = mapProjective(
-      shape.pieces,
-      composeProjective(back, seen),
-      1,
-    ).map((piece) =>
-      // thickness follows from where it is
-      piece.map((s) => ({ ...s, strokeScale: undefined })),
+    shape.pieces = mapProjective(pieces, composeProjective(back, seen), 1).map(
+      (piece) =>
+        // thickness follows from where it is
+        piece.map((s) => ({ ...s, strokeScale: undefined })),
     );
   }
 }

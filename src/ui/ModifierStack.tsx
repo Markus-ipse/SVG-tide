@@ -23,6 +23,7 @@ import {
 import { StackList, useSelectedObject, useStore } from "../state/store";
 import { ColorInput, IconButton, Section, Select, Toggle } from "./fields";
 import { NumberField } from "./NumberField";
+import { SidesField } from "./SidesField";
 import { EFFECT_ICONS, MODIFIER_ICONS } from "./icons";
 import { useShown } from "./useShown";
 
@@ -135,13 +136,16 @@ function AddMenu({
 
 function ModifierField({
   field,
-  params,
+  object,
+  modifier,
   onChange,
 }: {
   field: Field<Params>;
-  params: Params;
+  object: SceneObject;
+  modifier: ModifierInstance;
   onChange(value: ParamValue): void;
 }) {
+  const { params } = modifier;
   const perspective = useStore((s) => s.doc.perspective.enabled);
   const value = params[field.key];
   const isShown = useShown(
@@ -189,20 +193,25 @@ function ModifierField({
           onChange={onChange}
         />
       );
+    case "sides":
+      return (
+        <SidesField label={field.label} object={object} modifier={modifier} />
+      );
   }
 }
 
 function ItemPanel({
-  objectId,
+  object,
   modifier,
   config,
   dragHandleProps,
 }: {
-  objectId: string;
+  object: SceneObject;
   modifier: ModifierInstance;
   config: StackConfig;
   dragHandleProps: object | null | undefined;
 }) {
+  const { id: objectId } = object;
   const def = config.getDef(modifier.type);
   const store = useStore.getState;
   const { list } = config;
@@ -281,7 +290,8 @@ function ItemPanel({
               <ModifierField
                 key={field.key}
                 field={field}
-                params={modifier.params}
+                object={object}
+                modifier={modifier}
                 onChange={(value) =>
                   update(
                     (m) => void (m.params[field.key] = value),
@@ -351,7 +361,7 @@ function Stack({
                         className="pb-2"
                       >
                         <ItemPanel
-                          objectId={object.id}
+                          object={object}
                           modifier={modifier}
                           config={config}
                           dragHandleProps={drag.dragHandleProps}

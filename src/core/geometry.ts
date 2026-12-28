@@ -16,6 +16,13 @@ export interface Subpath<P extends Vec = Vec> {
   start: P;
   segments: Segment<P>[];
   closed: boolean;
+  /**
+   * For each segment (the closing line of a closed outline last) the edge of
+   * the base shape it comes from, so that a side of an extruded shape stays the
+   * same one whatever modifiers do to the outline. A corner that was rounded
+   * off between edge 2 and the next is 2.5. Without it all of it is edge 0.
+   */
+  edges?: number[];
   // These describe the whole piece, which takes them from its first subpath.
   /** Where the piece is in depth, when it isn't flat on the page. */
   depth?: PieceDepth;
@@ -23,6 +30,8 @@ export interface Subpath<P extends Vec = Vec> {
   side?: SideShade;
   /** Outlines get thinner with distance: their width relative to the object's. */
   strokeScale?: number;
+  /** Other pieces have its outline already: without a fill it isn't drawn. */
+  isBacking?: boolean;
 }
 
 /**
@@ -39,14 +48,34 @@ export interface PieceDepth {
   shade?: number;
   /** Leave out the front to show the inside. */
   open?: boolean;
+  /** The sides that look different from the others. */
+  sides?: Sides;
 }
 
-/** How the fill of a side differs from the object's own. */
+/** What one side of an extruded shape has of its own. */
+export interface SideLook {
+  /** A "#rrggbb" colour instead of the object's fill. */
+  fill?: string;
+  hidden?: boolean;
+}
+
+/** By the edge the side is on (see `Subpath.edges`), or BACK. */
+export type Sides = Record<string, SideLook>;
+
+/** The key of the flat side at the far end, which is seen when the front is open. */
+export const BACK = "back";
+
+/** How a side is painted, next to the object's own style. */
 export interface SideShade {
   /** Strength of the shading, 0–1. */
   amount: number;
   /** How much the side faces the light: -1 = away from it, 1 = straight at it. */
   light: number;
+  /** Its own colour, before shading. */
+  fill?: string;
+  /** Which side it is, when the sides are taken apart to pick them. */
+  key?: string;
+  hidden?: boolean;
 }
 
 export type Piece<P extends Vec = Vec> = Subpath<P>[];
@@ -98,13 +127,35 @@ export const withDepth = (
     })),
   );
 
+/** The number of edges, with the line that closes an outline. */
+export const edgeCount = ({ segments, closed }: Subpath) =>
+  segments.length + (closed ? 1 : 0);
+
+/**
+ * The geometry with edge numbers everywhere, to use as a base shape: without
+ * them all of an outline is edge 0.
+ */
+export const withEdges = (geometry: Geometry): Geometry =>
+  geometry.map((piece) =>
+    piece.map((sub) =>
+      sub.edges
+        ? sub
+        : { ...sub, edges: Array.from({ length: edgeCount(sub) }, () => 0) },
+    ),
+  );
+
 export const transformGeometry = (geometry: Geometry, m: Mat): Geometry =>
   mapGeometry(geometry, (p) => applyMat(m, p));
 
-export const polyline = (points: Vec[], closed: boolean): Subpath => ({
+export const polyline = (
+  points: Vec[],
+  closed: boolean,
+  edges?: number[],
+): Subpath => ({
   start: points[0],
   segments: points.slice(1).map((to) => ({ type: "L", to })),
   closed,
+  ...(edges && { edges }),
 });
 
 /** Segments including the implicit closing line of a closed subpath. */
@@ -216,13 +267,18 @@ function segmentLength(from: Vec, seg: Segment): number {
 
 /**
  * Turn a subpath into evenly-ish spaced points no further apart than
- * `maxLength`. For closed subpaths the start point is not repeated at the end.
+ * `maxLength`, with the `edges` for an outline through them. For closed
+ * subpaths the start point is not repeated at the end.
  */
-export function resample(sub: Subpath, maxLength: number): Vec[] {
+export function resample(
+  sub: Subpath,
+  maxLength: number,
+): { points: Vec[]; edges?: number[] } {
   const step = Math.max(maxLength, 0.25);
   const points: Vec[] = [sub.start];
+  const edges: number[] = [];
   let from = sub.start;
-  for (const seg of explicitSegments(sub)) {
+  explicitSegments(sub).forEach((seg, index) => {
     const n = Math.min(
       2000,
       Math.max(1, Math.ceil(segmentLength(from, seg) / step)),
@@ -233,11 +289,12 @@ export function resample(sub: Subpath, maxLength: number): Vec[] {
           ? lerp(from, seg.to, i / n)
           : cubicAt(from, seg.c1, seg.c2, seg.to, i / n),
       );
+      if (sub.edges) edges.push(sub.edges[index]);
     }
     from = seg.to;
-  }
+  });
   if (sub.closed && points.length > 1) points.pop();
-  return points;
+  return { points, edges: sub.edges && edges };
 }
 
 /** A smooth (Catmull-Rom) curve through the given points. */

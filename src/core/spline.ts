@@ -80,7 +80,12 @@ export function splineSubpath(shape: SplineShape): Subpath {
       to,
     });
   }
-  return { start: { x: points[0].x, y: points[0].y }, segments, closed };
+  return {
+    start: { x: points[0].x, y: points[0].y },
+    segments,
+    closed,
+    edges: [...segments.keys()],
+  };
 }
 
 /**

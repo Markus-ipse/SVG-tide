@@ -232,7 +232,7 @@ function clip(sub: Subpath<Lifted>): Subpath<Lifted>[] {
   const segments: Segment<Lifted>[] = sub.closed
     ? [...sub.segments, { type: "L", to: sub.start }]
     : sub.segments;
-  for (const whole of segments) {
+  for (const [index, whole] of segments.entries()) {
     let rest = whole;
     let done = 0;
     for (const end of [...edgesOf(from, whole), 1]) {
@@ -245,8 +245,13 @@ function clip(sub: Subpath<Lifted>): Subpath<Lifted>[] {
         done = end;
       }
       if (isIn(along(from, part, 0.5))) {
-        if (!open) parts.push((open = { ...sub, start: from, segments: [] }));
+        if (!open) {
+          open = { ...sub, start: from, segments: [] };
+          if (sub.edges) open.edges = [];
+          parts.push(open);
+        }
         open.segments.push(part);
+        if (sub.edges) open.edges!.push(sub.edges[index]);
       } else open = null;
       from = part.to;
     }
@@ -254,9 +259,13 @@ function clip(sub: Subpath<Lifted>): Subpath<Lifted>[] {
   if (!sub.closed || parts.length === 0) return parts;
   // one outline again, with straight edges along the cut
   const [whole, ...others] = parts;
-  for (const { start, segments } of others) {
+  for (const { start, segments, edges } of others) {
     whole.segments.push({ type: "L", to: start });
     for (const seg of segments) whole.segments.push(seg);
+    if (edges) {
+      whole.edges!.push(edges[0]);
+      for (const edge of edges) whole.edges!.push(edge);
+    }
   }
   return [whole];
 }
@@ -282,12 +291,23 @@ export function seePiece(piece: Piece<Lifted>, room: Room): Piece | null {
   for (const sub of piece.flatMap(clip)) {
     let from = sub.start;
     const segments: Segment[] = [];
-    for (const seg of sub.segments) {
+    const edges: number[] = [];
+    sub.segments.forEach((seg, index) => {
       if (seg.type === "L") segments.push({ type: "L", to: seenAt(seg.to) });
       else for (const s of seeCurve(from, seg, room)) segments.push(s);
+      if (sub.edges)
+        while (edges.length < segments.length) edges.push(sub.edges[index]);
       from = seg.to;
-    }
-    seen.push({ ...sub, start: seenAt(sub.start), segments });
+    });
+    // the closing line has no segment
+    if (sub.edges && sub.edges.length > sub.segments.length)
+      edges.push(sub.edges[sub.segments.length]);
+    seen.push({
+      ...sub,
+      start: seenAt(sub.start),
+      segments,
+      ...(sub.edges && { edges }),
+    });
   }
   return seen.length > 0 ? seen : null;
 }

@@ -1,7 +1,13 @@
-import { BBox, Geometry, geometryLength, pointCount } from "../core/geometry";
+import {
+  BBox,
+  Geometry,
+  Sides,
+  geometryLength,
+  pointCount,
+} from "../core/geometry";
 import { Vec } from "../core/vec";
 
-export type ParamValue = number | boolean | string;
+export type ParamValue = number | boolean | string | Sides;
 export type Params = Record<string, ParamValue>;
 
 interface FieldBase<P> {
@@ -23,6 +29,8 @@ export type Field<P> =
   | (FieldBase<P> & { type: "boolean" })
   /** A "#rrggbb" colour. */
   | (FieldBase<P> & { type: "color" })
+  /** Sides of an extruded shape that look different, picked on the canvas. */
+  | (FieldBase<P> & { type: "sides" })
   | (FieldBase<P> & {
       type: "select";
       options: { value: string; label: string }[];

@@ -12,7 +12,8 @@ export const roughen = defineModifier({
     const detail = budgetSpacing(geometry, Math.max(2, p.detail));
     return geometry.map((piece) =>
       piece.map((sub) => {
-        const points = resample(sub, detail).map((v, i, all) => {
+        const { points: spots, edges } = resample(sub, detail);
+        const points = spots.map((v, i, all) => {
           // keep the end points of open paths in place
           if (!sub.closed && (i === 0 || i === all.length - 1)) {
             random();
@@ -25,6 +26,7 @@ export const roughen = defineModifier({
         });
         return {
           ...sub,
+          edges,
           ...(p.smooth
             ? smoothThrough(points, sub.closed)
             : polyline(points, sub.closed)),

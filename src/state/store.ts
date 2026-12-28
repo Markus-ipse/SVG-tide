@@ -15,7 +15,7 @@ import {
 } from "../core/document";
 import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
-import { bounds } from "../core/geometry";
+import { SideLook, Sides, bounds, withEdges } from "../core/geometry";
 import { Position, leaderOf, moveTogether } from "../core/group";
 import {
   Perspective,
@@ -25,6 +25,7 @@ import {
   vanishingPoints,
 } from "../core/perspective";
 import { createId } from "../core/random";
+import { withLook } from "../core/sides";
 import { getModifier } from "../modifiers";
 import { extrude } from "../modifiers/extrude";
 import { MAX_DEPTH } from "../modifiers/types";
@@ -32,6 +33,14 @@ import { getEffect } from "../effects";
 
 /** The two per-object lists that share one panel UI. */
 export type StackList = "modifiers" | "effects";
+
+/** The sides of an extruded object that are picked on the canvas. */
+export interface SidePick {
+  /** The modifier they get their look from. */
+  modifierId: string;
+  /** Their keys (see `Sides`). */
+  sides: string[];
+}
 
 export type Tool =
   | "select"
@@ -61,6 +70,11 @@ interface State {
   selectedIds: string[];
   /** Index of the selected point of a selected path, for point editing. */
   selectedPoint: number | null;
+  /**
+   * Set while a click on the canvas picks sides of the selected object. Read it
+   * with `sidePickOf`: what it is about can be gone.
+   */
+  sidePick: SidePick | null;
   tool: Tool;
   /** What new shapes are drawn on in perspective (see `planeIn`). */
   drawPlane: Plane;
@@ -90,6 +104,7 @@ interface State {
 
   select(ids: string[]): void;
   selectPoint(index: number | null): void;
+  pickSides(pick: SidePick | null): void;
   setTool(tool: Tool): void;
   setView(view: View): void;
   setViewport(width: number, height: number): void;
@@ -146,6 +161,8 @@ interface State {
   removeItem(list: StackList, objectId: string, itemId: string): void;
   duplicateItem(list: StackList, objectId: string, itemId: string): void;
   moveItem(list: StackList, objectId: string, from: number, to: number): void;
+  /** Change how the picked sides look. */
+  setSideLook(look: SideLook, key?: string): void;
   /** Bake the stack up to and including this modifier into the base shape. */
   applyModifier(objectId: string, modifierId: string): void;
 
@@ -193,6 +210,7 @@ export const useStore = create<State>((set, get) => ({
   doc: loadInitialDoc(),
   selectedIds: [],
   selectedPoint: null,
+  sidePick: null,
   tool: "select",
   drawPlane: "right",
   view: { x: -40, y: -40, zoom: 1 },
@@ -276,10 +294,11 @@ export const useStore = create<State>((set, get) => ({
       const selectedIds = stillIn(s.doc, ids);
       return isSame(selectedIds, s.selectedIds)
         ? s
-        : { selectedIds, selectedPoint: null };
+        : { selectedIds, selectedPoint: null, sidePick: null };
     }),
   selectPoint: (index) => set({ selectedPoint: index }),
-  setTool: (tool) => set({ tool, selectedPoint: null }),
+  pickSides: (pick) => set({ sidePick: pick, selectedPoint: null }),
+  setTool: (tool) => set({ tool, selectedPoint: null, sidePick: null }),
   setView: (view) => set({ view }),
   setViewport: (width, height) => set({ viewport: { width, height } }),
 
@@ -506,6 +525,20 @@ export const useStore = create<State>((set, get) => ({
     get().updateObject(objectId, (o) => move(o[list], from, to));
   },
 
+  setSideLook(look, key) {
+    const pick = sidePickOf(get());
+    if (!pick) return;
+    get().updateItem(
+      "modifiers",
+      get().selectedIds[0],
+      pick.modifierId,
+      ({ params }) => {
+        params.sides = withLook(params.sides as Sides, pick.sides, look);
+      },
+      key,
+    );
+  },
+
   applyModifier(objectId, modifierId) {
     get().updateObject(objectId, (o) => {
       const index = o.modifiers.findIndex((m) => m.id === modifierId);
@@ -514,7 +547,8 @@ export const useStore = create<State>((set, get) => ({
       if (o.shape.kind === "text" && !getFont(o.shape.font)) return;
       const baked = o.modifiers.slice(0, index + 1);
       // pieces keep their depth, so what is left of the stack still fits
-      o.shape = { kind: "path", pieces: evaluateStack(o.shape, baked) };
+      const pieces = withEdges(evaluateStack(o.shape, baked));
+      o.shape = { kind: "path", pieces };
       // disabled modifiers above were not baked in, so they stay
       o.modifiers = [
         ...baked.filter((m) => !m.enabled && m.id !== modifierId),
@@ -527,7 +561,7 @@ export const useStore = create<State>((set, get) => ({
     get().change((draft) => {
       Object.assign(draft, doc);
     });
-    set({ selectedIds: [], selectedPoint: null });
+    set({ selectedIds: [], selectedPoint: null, sidePick: null });
     get().fitView();
   },
 }));
@@ -557,6 +591,23 @@ export const onlySelected = ({
   others.length ? undefined : find(doc, id);
 
 export const useSelectedObject = () => useStore(onlySelected);
+
+/** The sides being picked, while the object and its Extrude are there to do it. */
+export function sidePickOf(
+  state: Pick<State, "doc" | "selectedIds" | "sidePick" | "tool">,
+): SidePick | null {
+  const { sidePick, tool } = state;
+  if (!sidePick || tool !== "select") return null;
+  const object = onlySelected(state);
+  const modifier = object?.modifiers.find((m) => m.id === sidePick.modifierId);
+  return object?.visible &&
+    modifier?.enabled &&
+    Number(modifier.params.depth) > 0
+    ? sidePick
+    : null;
+}
+
+export const useSidePick = () => useStore(sidePickOf);
 
 /**
  * The selected objects that are moved and scaled together, back to front.

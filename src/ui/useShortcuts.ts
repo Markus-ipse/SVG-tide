@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { leaderOf, moveTogether } from "../core/group";
 import { nudge } from "../core/perspective";
-import { removePoint } from "../core/spline";
-import { onlySelected, useStore } from "../state/store";
+import { dropPoint } from "../core/sides";
+import { onlySelected, sidePickOf, useStore } from "../state/store";
 import { TOOLS } from "./tools";
 
 export function useShortcuts() {
@@ -10,7 +10,9 @@ export function useShortcuts() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLElement &&
-        e.target.matches("input, textarea, select")
+        e.target.matches("input, textarea, select") &&
+        // these don't use the keyboard, but keep the focus after a click
+        !e.target.matches("[type=checkbox], [type=color]")
       )
         return;
       const s = useStore.getState();
@@ -51,15 +53,18 @@ export function useShortcuts() {
       const hasSelection = s.selectedIds.length > 0;
       if ((key === "delete" || key === "backspace") && hasSelection) {
         e.preventDefault();
+        const pick = sidePickOf(s);
+        if (pick) {
+          // not the object when no side is picked: that is never what is meant
+          if (pick.sides.length > 0) s.setSideLook({ hidden: true });
+          return;
+        }
         // with a path point selected, Delete removes that point, not the object
         const o = onlySelected(s);
         const point = s.selectedPoint;
         if (o?.shape.kind === "spline" && point !== null) {
           if (point < o.shape.points.length) {
-            s.updateObject(o.id, (o) => {
-              if (o.shape.kind === "spline")
-                o.shape = removePoint(o.shape, point);
-            });
+            s.updateObject(o.id, (o) => dropPoint(o, point));
           }
           s.selectPoint(null);
           return;
@@ -69,6 +74,7 @@ export function useShortcuts() {
       }
       if (key === "escape") {
         if (s.tool !== "select") s.setTool("select");
+        else if (sidePickOf(s)) s.pickSides(null);
         else if (s.selectedPoint !== null) s.selectPoint(null);
         else s.select([]);
         return;

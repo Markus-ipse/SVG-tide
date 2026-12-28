@@ -18,17 +18,21 @@ export const wave = defineModifier({
     const k = (Math.PI * 2) / wavelength;
     const spacing = budgetSpacing(geometry, wavelength / 16);
     return geometry.map((piece) =>
-      piece.map((sub) => ({
-        ...sub,
-        ...polyline(
-          resample(sub, spacing).map((v) =>
-            p.direction === "vertical"
-              ? { x: v.x, y: v.y + p.amplitude * Math.sin(v.x * k + phase) }
-              : { x: v.x + p.amplitude * Math.sin(v.y * k + phase), y: v.y },
+      piece.map((sub) => {
+        const { points, edges } = resample(sub, spacing);
+        return {
+          ...sub,
+          edges,
+          ...polyline(
+            points.map((v) =>
+              p.direction === "vertical"
+                ? { x: v.x, y: v.y + p.amplitude * Math.sin(v.x * k + phase) }
+                : { x: v.x + p.amplitude * Math.sin(v.y * k + phase), y: v.y },
+            ),
+            sub.closed,
           ),
-          sub.closed,
-        ),
-      })),
+        };
+      }),
     );
   },
   fields: [

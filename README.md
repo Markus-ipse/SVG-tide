@@ -14,7 +14,7 @@ Live: https://markus-ipse.github.io/SVG-tide/
 | Array | Repeat along a relative and/or fixed offset, also into the page in perspective, with per-copy rotation and scale |
 | Radial Array | Repeat around a center point; drag the center on the canvas |
 | Transform | Move, rotate and scale everything above it in the stack |
-| Extrude | Give the shape depth towards the document's vanishing point, or height on a floor, with shaded sides; "Open front" shows the inside, like a room |
+| Extrude | Give the shape depth towards the document's vanishing point, or height on a floor, with shaded sides; "Open front" shows the inside, like a room, and single sides can be hidden or get a colour of their own |
 | Round Corners | Soften corners between straight edges |
 | Wave | Bend the outline along a sine wave |
 | Roughen | Seeded random displacement for a hand-drawn look |
@@ -28,6 +28,7 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 - **Depth**: select any shape, text included, and pull its blue handle towards the vanishing point. This adds an Extrude modifier, so the shape stays editable, and its visible sides update when you move the shape or the vanishing point.
 - **Rows into the page**: an Array gets a square blue handle on its second copy. Pull it towards the vanishing point, or set **Offset depth** in the panel, to space the copies in depth. Combine it with Offset Y for stairs, or stack a second Array for a grid. Boxes meet exactly when Offset depth equals their Extrude depth.
 - **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely.
+- **Single sides**: press **Pick on canvas** under Extrude and click a side of the shape, or Shift-click several. Then turn off **Show** (or press Delete) to take it away, like the side of a platform that is open towards the tracks, or give it its own **Side fill**. With "Open front" the end wall can be picked too. The sides stay the same ones when you edit the shape or add other modifiers, and copies from an Array change along. Escape or **Done** ends it.
 - **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
 
 ### Floors and ceilings

@@ -6,9 +6,11 @@ import {
   bboxHeight,
   bboxWidth,
   bounds,
+  edgeCount,
   mapSubpath,
   polyline,
 } from "./geometry";
+import { remember } from "./remember";
 import { SplineShape, splineSubpath } from "./spline";
 import { TextShape, textBounds, textGeometry } from "./text";
 import { Vec } from "./vec";
@@ -57,6 +59,7 @@ function rectSubpath(
         { x, y: y + h },
       ],
       true,
+      [0, 1, 2, 3],
     );
   }
   const k = r * KAPPA;
@@ -65,6 +68,7 @@ function rectSubpath(
   return {
     start: { x: x + r, y },
     closed: true,
+    edges: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5],
     segments: [
       { type: "L", to: { x: x2 - r, y } },
       {
@@ -158,8 +162,27 @@ function polygonSubpath(
       y: cy + Math.sin(angle) * ry * k,
     });
   }
-  return polyline(points, true);
+  // a side of a star is half of one; its second half keeps the number, and with
+  // it the corner at the tip
+  const edges = points.map((_, i) => (star ? i : i * 2 + 1));
+  return polyline(points, true, edges);
 }
+
+/** Pieces whose edges are numbered; ones that were baked can have numbers already. */
+const numbered = remember((pieces: Piece[]): Piece[] => {
+  if (pieces.every((piece) => piece.every((sub) => sub.edges))) return pieces;
+  let next = 0;
+  return pieces.map((piece) =>
+    piece.map((sub) => {
+      const count = edgeCount(sub);
+      const first = next;
+      next += count;
+      return sub.edges
+        ? sub
+        : { ...sub, edges: Array.from({ length: count }, (_, i) => first + i) };
+    }),
+  );
+});
 
 /** `index` is the copy number a numbered text (`#`) should show. */
 export function shapeToGeometry(shape: Shape, index = 0): Geometry {
@@ -192,7 +215,7 @@ export function shapeToGeometry(shape: Shape, index = 0): Geometry {
         ],
       ];
     case "path":
-      return shape.pieces;
+      return numbered(shape.pieces);
     case "spline":
       return [[splineSubpath(shape)]];
     case "text":

@@ -1,5 +1,6 @@
 import { MAX_PIECES, MAX_POINTS } from "../modifiers/types";
 import {
+  BACK,
   BBox,
   Geometry,
   Piece,
@@ -23,6 +24,7 @@ import {
   weightOf,
 } from "./projective";
 import { remember } from "./remember";
+import { isSameLook } from "./sides";
 import {
   Vec,
   applyMat,
@@ -63,6 +65,8 @@ const MAX_CHORDS = 2000;
 interface Stretch {
   from: Vec;
   seg: Segment;
+  /** The edge of the base shape it is part of (see `Subpath.edges`). */
+  edge: number;
   /** Which side of it is outside the shape: 1 = the left one as drawn, -1 = the right. */
   outward: 1 | -1;
 }
@@ -156,8 +160,8 @@ interface Chord {
 const stretches = remember((piece: Piece): Stretch[][] => {
   const outlines = piece.map((outline) => {
     let from = outline.start;
-    return explicitSegments(outline).map((seg) => {
-      const item = { from, seg };
+    return explicitSegments(outline).map((seg, i) => {
+      const item = { from, seg, edge: outline.edges?.[i] ?? 0 };
       from = seg.to;
       return item;
     });
@@ -207,12 +211,14 @@ const stretches = remember((piece: Piece): Stretch[][] => {
   }
 
   return numbered.map((list, i) =>
-    list.flatMap(({ from, seg, id }): Stretch[] => {
-      if (!piece[i].closed) return [{ from, seg, outward: 1 }];
+    list.flatMap(({ from, seg, edge, id }): Stretch[] => {
+      if (!piece[i].closed) return [{ from, seg, edge, outward: 1 }];
       const own = bySegment.get(id)!;
       return cutSegment(from, seg, cuts.get(id) ?? []).flatMap((part) => {
         const outward = outsideAt(own, (part.t0 + part.t1) / 2, chords);
-        return outward ? [{ from: part.from, seg: part.seg, outward }] : [];
+        return outward
+          ? [{ from: part.from, seg: part.seg, edge, outward }]
+          : [];
       });
     }),
   );
@@ -282,7 +288,7 @@ function outsideAt(own: Chord[], t: number, all: Chord[]): 1 | -1 | 0 {
  */
 function splitByFacing(outline: Stretch[], vanishing: Vec): Span[] {
   const spans: Span[] = [];
-  for (const { from: start, seg, outward } of outline) {
+  for (const { from: start, seg, edge, outward } of outline) {
     if (seg.type === "L") {
       const length = distance(start, seg.to);
       if (length < 1e-9) continue;
@@ -290,7 +296,7 @@ function splitByFacing(outline: Stretch[], vanishing: Vec): Span[] {
       // seen edge-on: a wall without any width
       if (Math.abs(side) < 1e-6) continue;
       const facing = side * outward > 0 ? 1 : -1;
-      spans.push({ from: start, seg, outward, facing });
+      spans.push({ from: start, seg, edge, outward, facing });
       continue;
     }
     const turn = (t: number) => {
@@ -324,6 +330,7 @@ function splitByFacing(outline: Stretch[], vanishing: Vec): Span[] {
         spans.push({
           from,
           seg: part,
+          edge,
           outward,
           facing: side * outward > 0 ? 1 : -1,
         });
@@ -332,12 +339,20 @@ function splitByFacing(outline: Stretch[], vanishing: Vec): Span[] {
   return spans;
 }
 
-/** Join spans into walls, so only real corners and silhouettes get an edge. */
-function joinSpans(spans: Span[], closed: boolean): Wall[] {
+/**
+ * Join spans into walls, so only real corners and silhouettes get an edge, and
+ * places where the edges of the base shape don't go together.
+ */
+function joinSpans(
+  spans: Span[],
+  closed: boolean,
+  goTogether: (a: number, b: number) => boolean,
+): Wall[] {
   if (spans.length === 0) return [];
   const joins = (a: Span, b: Span) =>
     a.facing === b.facing &&
     a.outward === b.outward &&
+    goTogether(a.edge, b.edge) &&
     distance(a.seg.to, b.from) < 1e-6 &&
     dot(endDir(a), startDir(b)) > SMOOTH;
   const walls: Wall[] = [{ spans: [spans[0]], closed: false }];
@@ -768,8 +783,16 @@ function liftTo({ flat, depth: step }: View, p: Vec, depth: number): Lifted {
  * The geometry as seen in perspective: pieces shrink the deeper they are,
  * extruded ones get their visible sides, and all of it is put in painting
  * order. Geometry without depth that faces the viewer is returned unchanged.
+ *
+ * `sideOf` is for picking sides, and gives the first edge of the side that an
+ * edge belongs to. Then every side is a piece with its `side.key`, also the
+ * hidden ones and those that run on smoothly into another.
  */
-export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
+export function projectGeometry(
+  geometry: Geometry,
+  scene: Scene,
+  sideOf?: (edge: number) => number,
+): Geometry {
   const { vanishing, distance: viewer, view, scale } = scene;
   if (!hasDepth(geometry))
     return view ? mapProjective(geometry, view.flat, scale) : geometry;
@@ -806,7 +829,10 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
   let morePoints = MAX_POINTS - pointCount(geometry);
   const nearestFirst = geometry
     .map((piece, index) => {
-      const { near, far, shade, open } = { ...ON_PAGE, ...piece[0]?.depth };
+      const { near, far, shade, open, sides } = {
+        ...ON_PAGE,
+        ...piece[0]?.depth,
+      };
       const from = near + viewer;
       const to = far + viewer;
       return {
@@ -814,6 +840,7 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
         index,
         shade,
         open,
+        looks: sides ?? {},
         from,
         to,
         near: from > 0 ? from : Math.max(0, -to),
@@ -825,11 +852,19 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
     .sort((a, b) => a.near - b.near);
 
   for (const item of nearestFirst) {
-    const { piece, index, from, to, near, far, shade = 0, open = false } = item;
+    const { piece, index, from, to, near, far, looks } = item;
+    const { shade = 0, open = false } = item;
+    // where a side is missing the inside shows
+    const hasHoles = piece.some(({ edges = [0] }) =>
+      edges.some((edge) => looks[edge]?.hidden),
+    );
+    const goTogether = sideOf
+      ? (a: number, b: number) => sideOf(a) === sideOf(b)
+      : (a: number, b: number) => a === b || isSameLook(looks[a], looks[b]);
     const measure = remember((wall: Wall) => profile(wall, vanishing));
     const outlines = remember((of: Piece) =>
       stretches(of).map((outline, i) =>
-        joinSpans(splitByFacing(outline, vanishing), of[i].closed),
+        joinSpans(splitByFacing(outline, vanishing), of[i].closed, goTogether),
       ),
     );
     const around = remember((of: Piece) =>
@@ -847,8 +882,16 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
         for (const wall of walls) {
           // the far side of a solid shape is hidden behind its front; an open
           // line is a thin sheet, seen from either side
-          if (piece[i].closed && !open && wall.spans[0].facing < 0) continue;
-          const side = { amount: shade, light: wallLight(wall, scene) };
+          const { edge, facing } = wall.spans[0];
+          if (piece[i].closed && !open && !hasHoles && facing < 0) continue;
+          const { fill, hidden } = looks[edge] ?? {};
+          if (hidden && !sideOf) continue;
+          const side: SideShade = {
+            amount: shade,
+            light: wallLight(wall, scene),
+            ...(fill && { fill }),
+            ...(sideOf && { key: String(sideOf(edge)), hidden }),
+          };
           const drawn = draw(from - viewer, (at) =>
             wallPiece(wall, at(from - viewer), at(to - viewer), side),
           );
@@ -869,38 +912,59 @@ export function projectGeometry(geometry: Geometry, scene: Scene): Geometry {
       });
       morePieces -= sides.length;
       morePoints -= pointCount(sides.map((face) => face.piece));
+      if (hasHoles && !open) {
+        // it gets both a front and a back
+        morePieces -= 1;
+        morePoints -= pointCount([piece]);
+      }
     }
     const solid = mayFit && morePieces >= 0 && morePoints >= 0;
     if (solid) for (const face of sides) faces.push(face);
 
-    // the front, or the back when the front is open; seen from the other side
-    // they trade places
-    const isOpen = solid && open;
-    const isBetween = from <= 0 && to >= 0;
+    // seen from the other side the front and the back trade places
+    const [front, back] = from > 0 ? [from, to] : [to, from];
     // it goes past the viewer's eyes, who sees nothing but its sides
-    if (isBetween && solid && !isOpen) continue;
-    const at = from > 0 === isOpen && !isBetween ? to : from;
-    // seen exactly edge-on
-    if (at === 0) continue;
-    const front = draw(at - viewer, (place) =>
-      piece.map((s) => ({
-        ...mapSubpath(s, place(at - viewer)),
-        depth: undefined,
-      })),
-    );
-    if (!front) continue;
-    faces.push({
-      piece: front,
-      from: at,
-      to: at,
-      near: Math.abs(at),
-      far: Math.abs(at),
-      wall: false,
-      profiles: () => around(piece),
-      box: roughBox(front),
-      inner: 0,
-      index,
-    });
+    const isBetween = from <= 0 && to >= 0;
+    const flats = () => {
+      if (solid && open) return [back];
+      if (solid && hasHoles) return [back, front];
+      if (isBetween) return solid ? [] : [from];
+      return [front];
+    };
+    // the sides on an open line have its outline already, without the holes
+    const isBacking = solid && hasHoles && piece.every((s) => !s.closed);
+    for (const at of flats()) {
+      // seen exactly edge-on
+      if (at === 0) continue;
+      const look = solid && at === back ? (looks[BACK] ?? {}) : undefined;
+      if (look?.hidden && !sideOf) continue;
+      // it has the plain colour, without shading
+      const side: SideShade | undefined =
+        look && (look.fill || sideOf)
+          ? { amount: 0, light: 0, ...look, ...(sideOf && { key: BACK }) }
+          : undefined;
+      const flat = draw(at - viewer, (place) =>
+        piece.map((s) => ({
+          ...mapSubpath(s, place(at - viewer)),
+          depth: undefined,
+          ...(side && { side }),
+          ...(isBacking && { isBacking }),
+        })),
+      );
+      if (!flat) continue;
+      faces.push({
+        piece: flat,
+        from: at,
+        to: at,
+        near: Math.abs(at),
+        far: Math.abs(at),
+        wall: false,
+        profiles: () => around(piece),
+        box: roughBox(flat),
+        inner: 0,
+        index,
+      });
+    }
   }
   return paintOrder(faces, distanceTo);
 }

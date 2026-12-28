@@ -110,11 +110,14 @@ export function ColorField({
   label,
   value,
   fallback,
+  none = "None",
   onChange,
 }: {
   label: string;
   value: string | null;
   fallback: string;
+  /** What it says when it is off. */
+  none?: string;
   onChange(v: string | null): void;
 }) {
   return (
@@ -140,7 +143,7 @@ export function ColorField({
           <span className="font-mono text-neutral-400">{value}</span>
         </>
       ) : (
-        <span className="text-neutral-500">None</span>
+        <span className="text-neutral-500">{none}</span>
       )}
     </Row>
   );

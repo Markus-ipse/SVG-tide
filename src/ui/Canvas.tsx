@@ -59,13 +59,9 @@ import {
 } from "../core/perspective";
 import { hasDepth, projectGeometry } from "../core/project";
 import { createId } from "../core/random";
+import { addPoint, smoothSide } from "../core/sides";
 import { Shape, resizeShape, shapeBounds } from "../core/shapes";
-import {
-  MAX_SPLINE_POINTS,
-  insertPoint,
-  nearestSpan,
-  splineSubpath,
-} from "../core/spline";
+import { MAX_SPLINE_POINTS, nearestSpan, splineSubpath } from "../core/spline";
 import { newText } from "../core/text";
 import {
   Vec,
@@ -82,7 +78,9 @@ import { getModifier } from "../modifiers";
 import {
   Tool,
   onlySelected,
+  sidePickOf,
   useSelectedObject,
+  useSidePick,
   toMove,
   useToMove,
   useStore,
@@ -90,6 +88,7 @@ import {
 import { GroupOverlay } from "./GroupOverlay";
 import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
 import { ACCENT, SelectionOverlay } from "./SelectionOverlay";
+import { SidePicker } from "./SidePicker";
 import {
   DepthHandleInfo,
   depthHandles,
@@ -97,7 +96,7 @@ import {
 } from "./depthHandles";
 import { draggedShape, shapeOnPlane, snap } from "./drawnShape";
 import { focusTextField } from "./focus";
-import { toggled } from "./selection";
+import { toggled, toggledAll } from "./selection";
 
 type Drag =
   | {
@@ -361,6 +360,7 @@ export function Canvas() {
   const tool = useStore((s) => s.tool);
   const group = useToMove();
   const selected = useSelectedObject();
+  const sidePick = useSidePick();
 
   const toCanvas = (e: { clientX: number; clientY: number }): Vec => {
     const rect = svgRef.current!.getBoundingClientRect();
@@ -500,6 +500,7 @@ export function Canvas() {
     }
     const object = onlySelected(store);
     if (store.tool !== "select" || object?.shape.kind !== "spline") return;
+    if (sidePickOf(store)) return;
     // with Space it pans; and not when the first click selected or finished it
     const [first, second] = selectedBefore.current;
     if (spaceDown || first !== object.id || second !== object.id) return;
@@ -528,10 +529,9 @@ export function Canvas() {
     const reach = 12 / store.view.zoom / pose.scaleAt(local);
     const span = nearestSpan(object.shape, local, reach);
     if (!span) return;
-    store.updateObject(object.id, (o) => {
-      if (o.shape.kind === "spline")
-        o.shape = insertPoint(o.shape, span.index, snap(span.point));
-    });
+    store.updateObject(object.id, (o) =>
+      addPoint(o, span.index, snap(span.point)),
+    );
     store.selectPoint(span.index + 1);
   };
 
@@ -723,6 +723,19 @@ export function Canvas() {
     }
 
     const current = onlySelected(store);
+    const pick = sidePickOf(store);
+    const side = target.closest<SVGElement>("[data-side]")?.dataset.side;
+    if (current && pick && side !== undefined) {
+      // empty for a part that isn't a side
+      const run = side ? smoothSide(current.shape, side) : [];
+      const isAdding = e.shiftKey || e.ctrlKey || e.metaKey;
+      store.pickSides({
+        ...pick,
+        sides: isAdding ? toggledAll(pick.sides, run) : run,
+      });
+      return;
+    }
+
     const handle = target.closest<SVGElement>("[data-handle]");
     const gizmo = target.closest<SVGElement>("[data-gizmo]");
 
@@ -1171,7 +1184,14 @@ export function Canvas() {
         </>
       )}
 
-      {selected && selected.visible && tool === "select" && (
+      {selected && sidePick && (
+        <SidePicker
+          object={selected}
+          picked={sidePick.sides}
+          zoom={view.zoom}
+        />
+      )}
+      {selected && selected.visible && tool === "select" && !sidePick && (
         <SelectionOverlay object={selected} zoom={view.zoom} />
       )}
       {!selected && group.some((o) => o.visible) && tool === "select" && (

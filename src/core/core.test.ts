@@ -12,6 +12,7 @@ import {
   drawnGeometry,
   evaluateStack,
   exportSvg,
+  piecePaint,
   objectFilter,
   heldAt,
   rotateAboutCenter,
@@ -19,6 +20,8 @@ import {
 import {
   Geometry,
   Piece,
+  Sides,
+  Subpath,
   bounds,
   cubicAt,
   explicitSegments,
@@ -76,7 +79,8 @@ import {
   seenBox,
 } from "./group";
 import { projectGeometry } from "./project";
-import { MIN_WEIGHT } from "./projective";
+import { MIN_WEIGHT, invertProjective, lift } from "./projective";
+import { addPoint, dropPoint, smoothSide, withLook } from "./sides";
 import { onlySelected, toMove, useStore } from "../state/store";
 import { evaluate } from "./expression";
 import {
@@ -120,7 +124,7 @@ const rect: Shape = {
 
 const mod = (
   type: string,
-  params: Record<string, number | boolean | string> = {},
+  params: ModifierInstance["params"] = {},
   enabled = true,
 ): ModifierInstance => ({
   id: type + Math.random(),
@@ -970,7 +974,7 @@ describe("perspective", () => {
     );
     const doc = parseDoc({ objects: [{ shape: { kind: "path", pieces } }] })!;
     expect(doc.objects[0].shape).toEqual({ kind: "path", pieces });
-    expect(drawn(doc.objects[0].shape, [], scene(0, 0))).toEqual(pieces);
+    expect(drawn(doc.objects[0].shape, [], scene(0, 0))).toMatchObject(pieces);
   });
 
   it("gives every sideways copy the sides that face the vanishing point", () => {
@@ -3205,5 +3209,567 @@ describe("number fields", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("sides of extruded shapes", () => {
+  const persp: Perspective = {
+    ...defaultPerspective(800, 600),
+    enabled: true,
+    x: 400,
+    y: 240,
+    left: -200,
+    right: 1000,
+    distance: 700,
+  };
+  const RED = "#ff0000";
+  const load = (o: object, perspective: object = {}) =>
+    parseDoc({
+      perspective: { ...persp, ...perspective },
+      objects: [{ shape: rect, x: 100, y: 50, ...o }],
+    })!;
+  const extrude = (sides: Sides = {}, params = {}) =>
+    mod("extrude", { depth: 300, sides, ...params });
+  const sidesOf = (o: SceneObject) => o.modifiers[0].params.sides as Sides;
+  const drawn = (o: object, perspective: object = {}) => {
+    const doc = load(o, perspective);
+    return drawnGeometry(doc.objects[0], doc.perspective);
+  };
+  const spline = (corners: string, closed = false) => ({
+    kind: "spline",
+    // around a circle; "c" is a corner, "s" a smooth point
+    points: [...corners].map((c, i) => ({
+      x: Math.cos((i / corners.length) * Math.PI * 2) * 60,
+      y: Math.sin((i / corners.length) * Math.PI * 2) * 60,
+      corner: c === "c",
+    })),
+    closed,
+    smoothness: 1,
+  });
+
+  it("hides and colours single sides", () => {
+    // below and to the right of the box: its bottom, right side and front show
+    const fills = (sides: Sides, params = {}) =>
+      drawn({ modifiers: [extrude(sides, params)] }).map(
+        ([s]) => s.side?.fill ?? (s.side ? "side" : "flat"),
+      );
+    expect(fills({})).toEqual(["side", "side", "flat"]);
+    expect(fills({ 1: { fill: RED } }).sort()).toEqual([RED, "flat", "side"]);
+    // through the hole the two inner sides and the back can be seen
+    expect(fills({ 1: { hidden: true } })).toHaveLength(5);
+    // a back that nobody sees makes no hole
+    expect(fills({ back: { hidden: true } })).toHaveLength(3);
+    // and neither does a side that the shape doesn't have
+    expect(fills({ 7: { hidden: true } })).toHaveLength(3);
+    // an open one: four sides and the back
+    const open = { open: true };
+    expect(fills({}, open)).toHaveLength(5);
+    expect(fills({ 3: { hidden: true } }, open)).toHaveLength(4);
+    expect(fills({ back: { hidden: true } }, open)).not.toContain("flat");
+    expect(fills({ back: { fill: RED } }, open)).toContain(RED);
+  });
+
+  it("paints a side in its own colour, with the same shading", () => {
+    const modifiers = [extrude({ 1: { fill: RED }, back: { fill: RED } })];
+    const paints = (fill: string | null, params = {}) => {
+      modifiers[0].params = { ...modifiers[0].params, ...params };
+      const doc = load({ modifiers, style: { fill, stroke: "#000000" } });
+      return exportSvg(doc).match(/<path [^>]*>/g)!;
+    };
+    const [side] = drawn({ modifiers })
+      .map(([s]) => s.side)
+      .filter((s) => s?.fill);
+    const red = `fill="${shadeColor(RED, side!)}"`;
+    expect(red).not.toContain(RED);
+    expect(paints("#38bdf8").filter((p) => p.includes(red))).toHaveLength(1);
+    // also when the shape has no fill, and the back without any shading
+    const open = paints(null, { open: true });
+    expect(open.filter((p) => p.includes(red))).toHaveLength(1);
+    expect(open.filter((p) => p.includes(RED))).toHaveLength(1);
+    expect(open.filter((p) => p.includes("fill="))).toHaveLength(2);
+  });
+
+  it("leaves no lines where a side of an open line is missing", () => {
+    const widths = (sides: Sides, params = {}, fill: string | null = null) => {
+      const modifiers = [extrude(sides, params)];
+      const o = load({ shape: spline("cccc"), modifiers }).objects[0];
+      const style = { fill, stroke: "#000000", strokeWidth: 2 };
+      return drawnGeometry(o, persp).map(
+        (piece) => piecePaint(piece, style).strokeWidth ?? 2,
+      );
+    };
+    const lines = (all: number[]) => all.filter((width) => width > 0).length;
+    // three sheets, and the line itself
+    expect(lines(widths({}))).toBe(4);
+    expect(lines(widths({ 1: { hidden: true } }))).toBe(2);
+    expect(lines(widths({ 1: { hidden: true } }, { open: true }))).toBe(2);
+    // around a fill they belong there: the front and the back, or the back
+    expect(lines(widths({ 1: { hidden: true } }, {}, RED))).toBe(4);
+    expect(lines(widths({ 1: { hidden: true } }, { open: true }, RED))).toBe(3);
+    const back = { 1: { hidden: true }, back: { fill: RED } };
+    expect(lines(widths(back, { open: true }))).toBe(3);
+  });
+
+  it("keeps the sides of a polygon that becomes a star", () => {
+    const at = (inset: number) => {
+      const shape = { kind: "polygon", cx: 0, cy: 0, rx: 50, ry: 50, sides: 5 };
+      const [[sub]] = shapeToGeometry({ ...shape, inset } as Shape);
+      // where each edge ends, and with it the corner that comes after
+      const ends = [...sub.segments.map((s) => s.to), sub.start];
+      return new Map(sub.edges!.map((edge, i) => [edge, ends[i]]));
+    };
+    const [star, plain] = [at(0.3), at(0)];
+    expect(star.size).toBe(10);
+    expect(plain.size).toBe(5);
+    for (const [edge, end] of plain)
+      expect(distance(star.get(edge)!, end)).toBeLessThan(1e-9);
+  });
+
+  it("shows what is behind a missing side", () => {
+    // each side has its own colour, and what is seen at a spot is worked out by
+    // following the view line there
+    let seed = 7;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    const keys = ["0", "1", "2", "3", "back"];
+    const colours = keys.map((_, i) => `#00000${i + 1}`);
+    let compared = 0;
+    let holes = 0;
+    for (let round = 0; round < 400; round++) {
+      const points = rnd(0, 1) < 0.5 ? 1 : 2;
+      const [plane] = (
+        points === 1 ? ["page", "floor", "side"] : ["left", "right", "floor"]
+      ).slice(Math.floor(rnd(0, 3)));
+      const [w, h, depth] = [rnd(40, 200), rnd(40, 200), rnd(20, 400)];
+      const open = rnd(0, 1) < 0.4;
+      const hidden = keys.map(() => rnd(0, 1) < 0.35);
+      const sides = Object.fromEntries(
+        keys.map((key, i) => [key, { fill: colours[i], hidden: hidden[i] }]),
+      );
+      const doc = load(
+        {
+          x: rnd(50, 750),
+          y: rnd(20, 580),
+          rotation: rnd(0, 360),
+          scale: rnd(0.4, 1.2),
+          plane,
+          shape: { ...rect, x: -w / 2, y: -h / 2, width: w, height: h },
+          modifiers: [extrude(sides, { depth, open })],
+        },
+        { points },
+      );
+      const [o] = doc.objects;
+      const at = sceneFor(doc.perspective, o);
+      const eye = [at.vanishing.x, at.vanishing.y, -at.distance];
+      const box = [
+        [-w / 2, w / 2],
+        [-h / 2, h / 2],
+        [0, depth],
+      ];
+      // which end is the front depends on where the viewer is
+      const isFrontNear = at.distance > 0;
+      const faces: { axis: number; value: number; seen: string | null }[] = [
+        { axis: 1, value: -h / 2, seen: hidden[0] ? null : colours[0] },
+        { axis: 0, value: w / 2, seen: hidden[1] ? null : colours[1] },
+        { axis: 1, value: h / 2, seen: hidden[2] ? null : colours[2] },
+        { axis: 0, value: -w / 2, seen: hidden[3] ? null : colours[3] },
+        {
+          axis: 2,
+          value: isFrontNear ? depth : 0,
+          seen: hidden[4] ? null : colours[4],
+        },
+        {
+          axis: 2,
+          value: isFrontNear ? 0 : depth,
+          seen: open ? null : "front",
+        },
+      ];
+      const expected = (q: Vec) => {
+        const p = at.view
+          ? lift(invertProjective(at.view.flat), q)
+          : { ...q, w: 1 };
+        const dir = [p.x - eye[0] * p.w, p.y - eye[1] * p.w, at.distance * p.w];
+        let nearest = Infinity;
+        let seen = "nothing";
+        for (const face of faces) {
+          const t = (face.value - eye[face.axis]) / dir[face.axis];
+          const isOn = box.every(
+            ([lo, hi], axis) =>
+              axis === face.axis ||
+              (eye[axis] + dir[axis] * t >= lo &&
+                eye[axis] + dir[axis] * t <= hi),
+          );
+          if (!face.seen || t <= 0 || !isOn || t >= nearest) continue;
+          nearest = t;
+          seen = face.seen;
+        }
+        return seen;
+      };
+      const pieces = drawnGeometry(o, doc.perspective);
+      if (pieces.length === 0) continue;
+      const area = bounds(pieces);
+      // next to the viewer things are cut off, and huge
+      if (bboxWidth(area) > 3000 || bboxHeight(area) > 3000) continue;
+      const covers = ([{ start, segments }]: Piece, q: Vec) => {
+        const corners = [start, ...segments.map((s) => s.to)];
+        return corners.reduce((is, a, i) => {
+          const b = corners[(i + 1) % corners.length];
+          if (a.y > q.y === b.y > q.y) return is;
+          const x = a.x + ((q.y - a.y) / (b.y - a.y)) * (b.x - a.x);
+          return x > q.x ? !is : is;
+        }, false);
+      };
+      for (let i = 0; i < 25; i++) {
+        const q = {
+          x: rnd(area.minX, area.maxX),
+          y: rnd(area.minY, area.maxY),
+        };
+        const seen = expected(q);
+        const isNearEdge = [-0.3, 0.3].some(
+          (d) =>
+            expected({ x: q.x + d, y: q.y }) !== seen ||
+            expected({ x: q.x, y: q.y + d }) !== seen,
+        );
+        if (isNearEdge) continue;
+        const top = pieces.filter((piece) => covers(piece, q)).at(-1);
+        const found = top ? (top[0].side?.fill ?? "front") : "nothing";
+        expect(found, `round ${round}, ${plane}, ${points} points`).toBe(seen);
+        compared++;
+        if (hidden.slice(0, 4).includes(true) && seen !== "nothing") holes++;
+      }
+    }
+    expect(compared).toBeGreaterThan(5000);
+    expect(holes).toBeGreaterThan(2000);
+  });
+
+  it("keeps the edges apart through every modifier", () => {
+    const shapes = [
+      rect,
+      { ...rect, radius: 10 },
+      { kind: "polygon", cx: 0, cy: 0, rx: 50, ry: 50, sides: 5, inset: 0.3 },
+      spline("ccsc", true),
+      spline("cscc"),
+    ] as Shape[];
+    for (const shape of shapes)
+      for (const def of MODIFIERS)
+        for (const smooth of [true, false]) {
+          const params = {
+            ...def.defaults(bounds(shapeToGeometry(shape))),
+            ...("smooth" in def.defaults(bounds([])) && { smooth }),
+          };
+          const [[sub]] = evaluateStack(shape, [mod(def.type, params)]);
+          const about = `${shape.kind}, ${def.type}`;
+          expect(sub.edges!.length, about).toBe(explicitSegments(sub).length);
+          // all edges there were, in the same order
+          const before = shapeToGeometry(shape)[0][0].edges!;
+          const after = sub.edges!.filter((e) => before.includes(e));
+          expect(
+            after.filter((e, i) => e !== after[i - 1]),
+            about,
+          ).toEqual(before);
+        }
+  });
+
+  it("knows a side after its corners are rounded or its outline is bent", () => {
+    // a red bottom side, seen from below
+    const seen = (modifiers: ModifierInstance[]) =>
+      drawn({ modifiers, y: -300 }).filter(([s]) => s.side?.fill === RED);
+    const red = extrude({ 2: { fill: RED } });
+    const at = ([piece]: Geometry) => bounds([piece]);
+    expect(seen([red])).toHaveLength(1);
+    const plain = at(seen([red]));
+    for (const [type, params] of [
+      ["wave", { amplitude: 3, wavelength: 30 }],
+      ["roughen", { amount: 2 }],
+      ["roundCorners", { radius: 5 }],
+    ] as const)
+      for (const stack of [
+        [mod(type, params), red],
+        [red, mod(type, params)],
+      ]) {
+        const found = seen(stack);
+        expect(found.length, type).toBeGreaterThan(0);
+        const box = bounds(found);
+        // the same strip, give or take
+        for (const key of ["minX", "maxX", "minY", "maxY"] as const)
+          expect(Math.abs(box[key] - plain[key]), type).toBeLessThan(8);
+      }
+    // the corner between the bottom and the left side is one of its own
+    const [[round]] = evaluateStack(rect, [mod("roundCorners")]);
+    expect(round.edges).toEqual([0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5]);
+    expect(shapeToGeometry({ ...rect, radius: 5 })[0][0].edges).toEqual(
+      round.edges,
+    );
+    // text and ellipses have one side all round
+    const all = extrude({ 0: { fill: RED } });
+    const circle = { kind: "ellipse", cx: 0, cy: 0, rx: 40, ry: 40 };
+    for (const shape of [circle, newText()])
+      expect(
+        drawn({ shape, modifiers: [all, mod("roundCorners")] })
+          .filter(([s]) => s.side)
+          .every(([s]) => s.side!.fill === RED),
+        shape.kind,
+      ).toBe(true);
+  });
+
+  it("changes what the copies have too, and lasts through Apply and a save", () => {
+    const sides = { 2: { fill: RED }, 3: { hidden: true } };
+    const row = mod("array", { count: 3, relativeX: 1.5 });
+    const o = load({ modifiers: [extrude(sides, { open: true }), row] })
+      .objects[0];
+    const count = (o: SceneObject) => {
+      const pieces = drawnGeometry(o, persp);
+      return [
+        pieces.length,
+        pieces.filter(([s]) => s.side?.fill === RED).length,
+      ];
+    };
+    expect(count(o)).toEqual([12, 3]);
+    const pieces = evaluateStack(o.shape, o.modifiers);
+    const baked = load({ shape: { kind: "path", pieces } }).objects[0];
+    expect(baked.shape).toEqual({ kind: "path", pieces });
+    expect(count(baked)).toEqual([12, 3]);
+    // more depth on top of that, with a look for another side
+    baked.modifiers = [extrude({ 0: { fill: RED } })];
+    expect(count(baked)[1]).toBeGreaterThanOrEqual(3);
+    expect(
+      evaluateStack(baked.shape, baked.modifiers)[0][0].depth!.sides,
+    ).toEqual({ ...sides, 0: { fill: RED } });
+  });
+
+  it("numbers the edges of a drawing, and keeps the numbers on a floor", () => {
+    // a file from before there were any
+    const plain = ({ start, segments, closed }: Subpath) => ({
+      start,
+      segments,
+      closed,
+    });
+    const curved = shapeToGeometry({ ...rect, radius: 20 })[0].map(plain);
+    const closing = shapeToGeometry(rect)[0].map(plain);
+    const edgesOf = (o: SceneObject) =>
+      shapeToGeometry(o.shape).map(([{ edges, segments }]) => {
+        expect(edges!.length).toBeGreaterThanOrEqual(segments.length);
+        return edges!.filter((e, i) => e !== edges![i - 1]);
+      });
+    // each its own, also on the next piece
+    const numbers = [
+      [0, 1, 2, 3, 4, 5, 6, 7],
+      [9, 10, 11, 12],
+    ];
+    const shape = { kind: "path", pieces: [curved, closing] };
+    const drawing = load({ shape, x: 300, y: 420 }).objects[0];
+    expect(edgesOf(drawing)).toEqual([[...numbers[0], 8], numbers[1]]);
+    // there curves are cut in two, which must not shift the numbers
+    moveToPlane(drawing, "floor", persp);
+    const { segments } = (drawing.shape as { pieces: Piece[] }).pieces[0][0];
+    expect(segments.length).toBeGreaterThan(8);
+    expect(edgesOf(drawing)).toEqual([[...numbers[0], 8], numbers[1]]);
+  });
+
+  it("only cuts a smooth side where its look changes", () => {
+    const walls = (sides: Sides) =>
+      drawn({
+        shape: spline("ssssssss"),
+        modifiers: [extrude(sides)],
+      }).filter(([s]) => s.side).length;
+    const whole = walls({});
+    expect(whole).toBeLessThan(4);
+    const all = { fill: RED };
+    const everywhere = Object.fromEntries(
+      Array.from({ length: 7 }, (_, i) => [i, { ...all }]),
+    );
+    expect(walls(everywhere)).toBe(whole);
+    expect(walls({ 3: all })).toBeGreaterThan(whole);
+  });
+
+  it("keeps looks that go for all of an outline when it is baked", () => {
+    const looks = { 0: { fill: RED } };
+    const params = { open: true };
+    const circle = { kind: "ellipse", cx: 0, cy: 0, rx: 40, ry: 40 };
+    // up to and including the modifier with this index
+    const applied = (shape: object, modifiers: object[], index: number) => {
+      const doc = load({ shape, modifiers });
+      const store = useStore.getState();
+      store.loadDocument(doc);
+      const [{ id, modifiers: stack }] = doc.objects;
+      store.applyModifier(id, stack[index].id);
+      return useStore.getState().doc.objects[0];
+    };
+    const red = (o: SceneObject) => {
+      const sides = drawnGeometry(o, persp).filter(([s]) => s.side);
+      expect(sides.length).toBeGreaterThan(0);
+      return sides.every(([s]) => s.side!.fill === RED);
+    };
+    const row = mod("array", { count: 2 });
+    for (const shape of [circle, newText()])
+      for (const [stack, index] of [
+        [[extrude(looks, params)], 0],
+        [[row, extrude(looks, params)], 0],
+        [[mod("roundCorners"), extrude(looks, params)], 0],
+        [[extrude(looks, params), mod("roundCorners")], 0],
+      ] as const)
+        expect(red(applied(shape, [...stack], index))).toBe(true);
+  });
+
+  it("only loads sides that make sense", () => {
+    const sides = {
+      0: { fill: RED, hidden: "yes", more: 1 },
+      1: { hidden: true },
+      "2.5": { fill: RED },
+      back: { fill: "url(#x)" },
+      __proto__: { hidden: true },
+      constructor: { hidden: true },
+      "-1": { hidden: true },
+      "3": null,
+      "4": { fill: "red" },
+    };
+    const at = (v: unknown) =>
+      sidesOf(load({ modifiers: [extrude(v as Sides)] }).objects[0]);
+    expect(at(sides)).toEqual({
+      0: { fill: RED },
+      1: { hidden: true },
+      "2.5": { fill: RED },
+    });
+    for (const v of [null, "x", 3, [[1]]]) expect(at(v)).toEqual({});
+    // and a file from before there were any
+    expect(
+      sidesOf(load({ modifiers: [{ type: "extrude" }] }).objects[0]),
+    ).toEqual({});
+  });
+
+  it("takes looks away again", () => {
+    const red = withLook({}, ["1", "2"], { fill: RED });
+    expect(red).toEqual({ 1: { fill: RED }, 2: { fill: RED } });
+    const hidden = withLook(red, ["2", "3"], { hidden: true });
+    expect(hidden[2]).toEqual({ fill: RED, hidden: true });
+    expect(withLook(hidden, ["2", "3"], { hidden: false })).toEqual(red);
+    expect(withLook(red, ["1", "2"], { fill: undefined })).toEqual({});
+    // without a change it isn't an edit, so there is nothing to undo either
+    expect(withLook(hidden, ["2", "3"], { hidden: true })).toBe(hidden);
+    expect(withLook(red, ["7"], { hidden: false })).toBe(red);
+  });
+
+  it("takes a smooth curve for one side", () => {
+    const at = (corners: string, key: string, closed = false) =>
+      smoothSide(spline(corners, closed) as Shape, key).join();
+    // edge 0 runs from point 0 to point 1
+    expect(at("ccssc", "0")).toBe("0");
+    for (const key of ["1", "2", "3"]) expect(at("ccssc", key)).toBe("1,2,3");
+    expect(at("sssss", "2")).toBe("0,1,2,3");
+    expect(at("sssss", "2", true)).toBe("0,1,2,3,4");
+    // on past the first point of a closed one
+    expect(at("sscsc", "4", true)).toBe("0,1,4");
+    expect(at("sscsc", "0", true)).toBe("0,1,4");
+    expect(at("sscsc", "2", true)).toBe("2,3");
+    // not an edge of it
+    for (const key of ["back", "2.5", "9"]) expect(at("sssss", key)).toBe(key);
+    expect(smoothSide(rect, "1")).toEqual(["1"]);
+    const straight = { ...spline("sss"), smoothness: 0 } as Shape;
+    expect(smoothSide(straight, "0")).toEqual(["0"]);
+  });
+
+  it("gives each side to pick, hidden ones too, and a curve in one piece", () => {
+    const pick = (o: object) => {
+      const { objects, perspective } = load(o);
+      const [{ shape, modifiers }] = objects;
+      const sideOf = (edge: number) => Number(smoothSide(shape, `${edge}`)[0]);
+      return projectGeometry(
+        evaluateStack(shape, modifiers),
+        sceneFor(perspective, objects[0]),
+        sideOf,
+      ).map(([s]) => s.side);
+    };
+    const looks = { 3: { hidden: true }, back: { hidden: true } };
+    const open = pick({ modifiers: [extrude(looks, { open: true })] });
+    expect(open.map((s) => s!.key).sort()).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "back",
+    ]);
+    expect(
+      open
+        .filter((s) => s!.hidden)
+        .map((s) => s!.key)
+        .sort(),
+    ).toEqual(["3", "back"]);
+    // the front is not one of them
+    const solid = pick({ modifiers: [extrude()] });
+    expect(solid.map((s) => s?.key)).toContain(undefined);
+    // rounded corners run on smoothly, but can be picked by themselves
+    const shape = { ...rect, radius: 10 };
+    const round = pick({ shape, modifiers: [extrude({}, { open: true })] });
+    expect(new Set(round.map((s) => s!.key)).size).toBe(9);
+    // half a circle and a straight end
+    const curve = pick({
+      shape: spline("cssscc"),
+      modifiers: [extrude({ 1: { fill: RED } }, { open: true })],
+    }).map((s) => s!.key);
+    expect(new Set(curve)).toEqual(new Set(["0", "4", "back"]));
+  });
+
+  it("stays on the same sides when points are added and removed", () => {
+    const looks = {
+      0: { fill: "#000000" },
+      1: { fill: "#000001" },
+      "1.5": { fill: "#0000f1" },
+      2: { fill: "#000002" },
+      3: { hidden: true },
+      3.5: { fill: "#0000f3" },
+      back: { fill: RED },
+    };
+    /** The looks by edge, after a change to a path with four corners. */
+    const after = (change: (o: SceneObject) => void, closed = true) => {
+      const o = load({
+        shape: spline("cccc", closed),
+        modifiers: [extrude(looks), mod("extrude", {}, false)],
+      }).objects[0];
+      change(o);
+      expect(sidesOf(o).back).toEqual({ fill: RED });
+      const { back: _, ...sides } = sidesOf(o);
+      return Object.entries(sides)
+        .map(([k, l]) => `${k}:${l.fill?.slice(-2) ?? "hidden"}`)
+        .sort()
+        .join(" ");
+    };
+    const middle = { x: 1, y: 1 };
+    expect(after((o) => addPoint(o, 1, middle))).toBe(
+      "0:00 1:01 2.5:f1 2:01 3:02 4.5:f3 4:hidden",
+    );
+    // on the line that closes it
+    expect(after((o) => addPoint(o, 3, middle))).toBe(
+      "0:00 1.5:f1 1:01 2:02 3:hidden 4.5:f3 4:hidden",
+    );
+    // the edge before the point goes on to the next one
+    expect(after((o) => dropPoint(o, 1))).toBe(
+      "0.5:f1 0:00 1:02 2.5:f3 2:hidden",
+    );
+    expect(after((o) => dropPoint(o, 2))).toBe("0:00 1:01 2.5:f3 2:hidden");
+    expect(after((o) => dropPoint(o, 0))).toBe("0.5:f1 0:01 1:02 2:hidden");
+    // the corner after the first edge becomes the one after the last edge
+    const first = (o: SceneObject) => {
+      const { 0: _, ...sides } = looks;
+      o.modifiers[0].params.sides = { ...sides, "0.5": { fill: "#0000f0" } };
+      dropPoint(o, 0);
+    };
+    expect(after(first)).toBe("0.5:f1 0:01 1:02 2.5:f0 2:hidden");
+    // the last edge of an open line goes with its end
+    expect(after((o) => dropPoint(o, 3), false)).toBe(
+      "0:00 1.5:f1 1:01 2.5:f3 3:hidden",
+    );
+    // adding and removing the same point changes nothing
+    const both = (o: SceneObject) => {
+      addPoint(o, 1, middle);
+      dropPoint(o, 2);
+    };
+    expect(after(both)).toBe(after(() => {}));
+    // too few points to remove one: nothing happens
+    const line = load({ shape: spline("cc"), modifiers: [extrude(looks)] })
+      .objects[0];
+    dropPoint(line, 0);
+    expect(sidesOf(line)).toEqual(looks);
   });
 });

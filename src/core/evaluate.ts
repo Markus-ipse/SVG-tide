@@ -88,10 +88,11 @@ export function piecePaint(
   piece: Piece,
   { fill, stroke, strokeWidth }: Pick<Style, "fill" | "stroke" | "strokeWidth">,
 ): { fill?: string; stroke?: string; strokeWidth?: number } {
-  const { side, strokeScale = 1 } = piece[0] ?? {};
+  const { side, strokeScale = 1, isBacking } = piece[0] ?? {};
   const paint: ReturnType<typeof piecePaint> = {};
-  if (side && fill) {
-    paint.fill = shadeColor(fill, side);
+  const colour = side?.fill ?? fill;
+  if (side && colour) {
+    paint.fill = shadeColor(colour, side);
     if (!stroke) {
       paint.stroke = paint.fill;
       paint.strokeWidth = 0.5;
@@ -99,6 +100,7 @@ export function piecePaint(
   }
   if (stroke && strokeScale !== 1)
     paint.strokeWidth = round(strokeWidth * strokeScale);
+  if (stroke && isBacking && !colour) paint.strokeWidth = 0;
   return paint;
 }
 
