@@ -424,7 +424,7 @@ function PerspectiveFields() {
         {enabled && points === 2
           ? "Drag the blue points to move them: closer together gives a stronger perspective. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Pull a shape's blue handle to give it depth."
           : enabled
-            ? "Drag the blue point to move the vanishing point. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
+            ? "Drag the blue point to move the vanishing point. Draw on says what new shapes are on: a side wall is the left or the right one depending on the side of the blue point, and a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
             : "Show a vanishing point to draw towards (H)."}
       </p>
     </Section>
@@ -488,6 +488,7 @@ export function PropertiesPanel() {
   const planeLabels: Record<Plane, string> = {
     left: "Left side",
     right: "Right side",
+    side: object.x < perspective.x ? "Left wall" : "Right wall",
     floor: object.y < perspective.y ? "Ceiling" : "Floor",
     page: perspective.points === 1 ? "Front" : "Flat on the page",
   };

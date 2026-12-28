@@ -45,7 +45,7 @@ import {
   SnapOptions,
   VanishingPoint,
   DepthLine,
-  clearOfHorizon,
+  clearOfEdge,
   depthAt,
   furthestOffset,
   offsetTo,
@@ -630,7 +630,7 @@ export function Canvas() {
         id: createId(),
         name: nextName("Text"),
         visible: true,
-        ...clearOfHorizon(perspective, plane, point),
+        ...clearOfEdge(perspective, plane, point),
         rotation: 0,
         plane,
         scale: 1,
@@ -1086,7 +1086,7 @@ export function Canvas() {
         { x: 50, y: h },
         false,
       );
-      const at = clearOfHorizon(store.doc.perspective, d.plane, d.start);
+      const at = clearOfEdge(store.doc.perspective, d.plane, d.start);
       const next = { ...at, scale: 1, shape };
       store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
     }

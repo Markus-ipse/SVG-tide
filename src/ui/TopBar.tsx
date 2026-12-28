@@ -33,6 +33,11 @@ const PLANES: Record<Plane, { label: string; title: string }> = {
     label: "Right side",
     title: "New shapes stand on a wall that runs to the right vanishing point",
   },
+  side: {
+    label: "Side wall",
+    title:
+      "New shapes stand on the left wall, or on the right one if you start to the right of the vanishing point",
+  },
   floor: {
     label: "Floor/ceiling",
     title:

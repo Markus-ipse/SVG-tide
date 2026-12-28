@@ -40,6 +40,16 @@ Choose **Floor/ceiling** next to **Draw on** in the top bar, with one or two van
 - **Floor plans**: draw an outline with Pen, Curve or Line below the horizon and pull the handle that points straight up. Open lines become walls that stand on the drawing. A closed outline becomes a solid block; turn on "Open front" to look down into the room. The drawing itself keeps its looks, except that smooth curves change slightly, most of all close to the horizon.
 - **Drawn on** in the panel moves a shape to a floor or ceiling, or away from it, later. What it is on depends on where it is: drag the horizon past a floor and it becomes a ceiling.
 
+### Side walls
+
+Choose **Side wall** next to **Draw on**, with one vanishing point. New rectangles, ellipses, polygons and texts then stand along the view, like windows and signs in a corridor or on a street: on the left wall when you start to the left of the vanishing point, on the right wall when you start to the right of it.
+
+- **Depth**: the blue handle goes straight out from the wall, into the room. Use it for shelves, pillars and steps.
+- **Moving** a shape slides it along its wall. It gets smaller towards the vanishing point and never crosses over to the other wall. **Drawn on** in the panel moves it to a wall, or away from it, later.
+- **Drawings**: draw an outline with Pen, Curve or Line on one side of the vanishing point and pull the handle that points straight to the side.
+
+With two vanishing points there are two kinds of wall to draw on, see below.
+
 ### Two vanishing points
 
 Choose **2 points** in the top bar to look at a corner instead of a front. Both points sit on one horizon. Drag them closer together for a stronger perspective, further apart for a calmer one. Keep your drawing between them.

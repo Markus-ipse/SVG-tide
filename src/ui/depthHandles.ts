@@ -8,7 +8,9 @@ import {
   Plane,
   depthHandle,
   planeIn,
+  planesIn,
   poseOf,
+  roomAxis,
 } from "../core/perspective";
 import { distance } from "../core/vec";
 import { getModifier } from "../modifiers";
@@ -30,7 +32,8 @@ export interface DepthHandleInfo {
   /**
    * The plane the object is on, or the one it moves to when the handle is
    * pulled: one flat on the page can go to either wall when there are two
-   * vanishing points, and a drawing can also become a floor plan.
+   * vanishing points, and a drawing can also become a floor plan, or something
+   * on a side wall when there is one.
    */
   plane: Plane;
 }
@@ -92,19 +95,21 @@ export function depthHandles(
   const isFlat = plane === "page";
   const planes: Plane[] =
     isFlat && perspective.points === 2 ? ["right", "left"] : [plane];
-  const canRise =
-    isFlat &&
-    isDrawn(object.shape) &&
-    !goesDeep(object) &&
-    fitsOn(perspective, object, "floor");
-  const upright = object.y < perspective.y ? "pull down" : "pull up";
+  const canStandOut = isFlat && isDrawn(object.shape) && !goesDeep(object);
+  const around = canStandOut
+    ? planesIn(perspective).filter(
+        (plane) => roomAxis(plane) && fitsOn(perspective, object, plane),
+      )
+    : [];
+  const pulls: Partial<Record<Plane, string>> = {
+    floor: object.y < perspective.y ? "pull down" : "pull up",
+    side: object.x < perspective.x ? "pull right" : "pull left",
+  };
   return targets.flatMap(({ type, ...target }) => {
     const { label, depthHandle } = getModifier(type)!;
-    const to: Plane[] =
-      target.extrudes && canRise ? [...planes, "floor"] : planes;
+    const to: Plane[] = target.extrudes ? [...planes, ...around] : planes;
     return to.map((plane) => {
-      const pull =
-        plane === "floor" ? upright : "pull towards the vanishing point";
+      const pull = pulls[plane] ?? "pull towards the vanishing point";
       const title = `${label}: ${pull} ${depthHandle!.title}`;
       return { ...target, plane, title };
     });
@@ -132,10 +137,11 @@ export function placeDepthHandles(
     const isClear = (handle: DepthHandle | null) =>
       handle &&
       placed.every((p) => !p || distance(p.at, handle.at) >= CLEAR * px);
-    // The one that makes a drawing rise can point the same way as the one to
-    // the vanishing point, so it takes the first corner that is still free.
+    // The ones that make a drawing stand out from a floor or side wall can point
+    // the same way as the one to the vanishing point, so they take the first
+    // corner that is still free.
     const free =
-      isFlat && plane === "floor" ? [0, 1, 2, 3].map(at).find(isClear) : null;
+      isFlat && roomAxis(plane) ? [0, 1, 2, 3].map(at).find(isClear) : null;
     placed.push(free ?? at(rank));
   }
   return placed;

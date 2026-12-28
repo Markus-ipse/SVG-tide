@@ -22,8 +22,10 @@ import {
   Perspective,
   Placement,
   Plane,
+  clearOfEdge,
   defaultPerspective,
   isOnPlane,
+  offEdge,
   planeIn,
   poseOf,
 } from "./perspective";
@@ -391,10 +393,17 @@ export function fitsOn(
 }
 
 /**
+ * With the viewer's eyes this close to its floor or side wall most shapes look
+ * like a line. In canvas units, or in its own if it is smaller than on the page.
+ */
+const EDGE_ON = 10;
+
+/**
  * Move an object between the page and a wall or floor. A rectangle or a text
  * turns with it, but a drawing keeps its looks: on the page it was drawn in
  * perspective by hand. A smooth curve only roughly, as just its points are
- * moved. Changes `o`.
+ * moved. What would turn into a line, because the plane is seen edge-on there,
+ * goes to where it can be seen. Changes `o`.
  */
 export function moveToPlane(
   o: Pick<SceneObject, "shape" | keyof Placement>,
@@ -410,7 +419,14 @@ export function moveToPlane(
   const isTurn = before !== "page" && plane !== "page";
   const keepsLooks = !isTurn && fitsOn(perspective, o, plane);
   o.plane = plane;
-  if (!keepsLooks) return;
+  if (!keepsLooks) {
+    // something small and far away can be close to the horizon, and still be at a
+    // good height above the floor
+    const off = offEdge(perspective, plane, o);
+    if (off !== null && Math.abs(off) < EDGE_ON * Math.min(1, o.scale))
+      Object.assign(o, clearOfEdge(perspective, plane, o));
+    return;
+  }
   const to = poseOf(perspective, o);
   if (shape.kind === "spline") {
     for (const p of shape.points)

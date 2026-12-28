@@ -2,8 +2,9 @@ import { polyline } from "../core/geometry";
 import {
   Perspective,
   Plane,
-  clearOfHorizon,
+  clearOfEdge,
   distanceOf,
+  offEdge,
   planePoint,
   slide,
 } from "../core/perspective";
@@ -104,8 +105,8 @@ const FAR_OFF = 10;
 
 /**
  * The same on a plane of the perspective: `b` is where the pointer is on the
- * canvas. A start within `tolerance` of the horizon belongs to the side that
- * it is dragged to.
+ * canvas. A start within `tolerance` of where the plane is seen edge-on, like the
+ * horizon for a floor, belongs to the side that it is dragged to.
  */
 export function shapeOnPlane(
   perspective: Perspective,
@@ -116,8 +117,9 @@ export function shapeOnPlane(
   constrain: boolean,
   tolerance: number,
 ) {
-  const room = Math.max(1, Math.abs(b.y - perspective.y) / 500);
-  const from = clearOfHorizon(perspective, plane, a, room, b, tolerance);
+  const reach = Math.abs(offEdge(perspective, plane, b) ?? 0);
+  const room = Math.max(1, reach / 500);
+  const from = clearOfEdge(perspective, plane, a, room, b, tolerance);
   const start = { ...from, plane, scale: 1 };
   const end = planePoint(perspective, start, b);
   const distanceAt = (p: Vec) =>

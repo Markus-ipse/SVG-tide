@@ -12,10 +12,13 @@ import {
   MIN_SCALE,
   Perspective,
   Placement,
+  Plane,
   distanceOf,
   isMovedFreely,
   isOnPlane,
+  planeIn,
   planePoint,
+  roomAxis,
   sceneFor,
   slide,
 } from "./perspective";
@@ -40,16 +43,19 @@ import {
 type Spot = Pick<Placement, "plane" | "x" | "y" | "scale">;
 export type Position = Pick<Placement, "x" | "y" | "scale">;
 
+/** The planes that can be seen at the same time, those of a room apart. */
+type Surface = Exclude<Plane, "side"> | "ceiling" | "left side" | "right side";
+
 /**
  * Objects with the same answer can be on one wall, floor or page, so they keep
  * their places on it when they move together.
  */
-const planeOf = (perspective: Perspective, o: Spot) =>
-  isMovedFreely(perspective, o)
-    ? "page"
-    : o.plane === "floor" && o.y < perspective.y
-      ? "ceiling"
-      : o.plane;
+function planeOf(perspective: Perspective, o: Spot): Surface {
+  if (isMovedFreely(perspective, o)) return "page";
+  const plane = planeIn(perspective, o.plane);
+  if (plane === "side") return o.x < perspective.x ? "left side" : "right side";
+  return plane === "floor" && o.y < perspective.y ? "ceiling" : plane;
+}
 
 /**
  * Whether it is still on its plane after a move. When it gets so big that the
@@ -160,8 +166,8 @@ function furthest<T extends Spot>(
  * Where all objects go when one of them, `lead`, is moved to `to`. The ones on
  * the same plane keep their places on it, so further off they are seen to move
  * less. The rest goes as far on the canvas, each along its own plane, and what
- * is on the ceiling as far into the distance as what is on the floor. When one
- * of them can't go on, they all stop.
+ * is on the ceiling as far into the distance as what is on the floor, or on the
+ * right wall as on the left one. When one of them can't go on, they all stop.
  */
 export function moveTogether<T extends Spot>(
   perspective: Perspective,
@@ -169,23 +175,26 @@ export function moveTogether<T extends Spot>(
   lead: T,
   to: Position,
 ): Map<T, Position> {
-  const isFlat = (o: Spot) =>
-    ["ceiling", "floor"].includes(planeOf(perspective, o));
+  const axisOf = (o: Spot) =>
+    isMovedFreely(perspective, o)
+      ? null
+      : roomAxis(planeIn(perspective, o.plane));
   const groups = byPlane(perspective, objects).map((members) => {
     const leader = members.includes(lead)
       ? lead
       : nearestOf(perspective, members);
     // further into a room is up on its floor, but down on its ceiling
-    const isOpposite = leader !== lead && isFlat(lead) && isFlat(leader);
-    return { members, leader, isOpposite };
+    const axis = leader === lead ? null : axisOf(lead);
+    const mirrored = axis && axis === axisOf(leader) ? axis : null;
+    return { members, leader, mirrored };
   });
   return furthest(objects, (part) => {
     const goal = lerp(lead, to, part);
     const places = new Map<T, Position | null>();
-    const { x, y } = sub(goal, lead);
-    for (const { members, leader, isOpposite } of groups) {
-      const at =
-        leader === lead ? goal : add(leader, { x, y: isOpposite ? -y : y });
+    for (const { members, leader, mirrored } of groups) {
+      const step = sub(goal, lead);
+      if (mirrored) step[mirrored] *= -1;
+      const at = leader === lead ? goal : add(leader, step);
       const isInReach = leader === lead || canReach(perspective, leader, at);
       const by = seenFrom(perspective, leader, at);
       for (const o of members)
@@ -202,7 +211,15 @@ export function moveTogether<T extends Spot>(
   });
 }
 
-const LEADING = ["page", "right", "left", "floor", "ceiling"];
+const LEADING: Surface[] = [
+  "page",
+  "right",
+  "left",
+  "right side",
+  "left side",
+  "floor",
+  "ceiling",
+];
 
 /**
  * The one that arrow keys move: the others follow it with `moveTogether`. One

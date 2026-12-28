@@ -44,6 +44,7 @@ import { shadeColor } from "./color";
 import {
   Perspective,
   Placement,
+  Plane,
   Scene,
   defaultPerspective,
   depthAt,
@@ -51,10 +52,13 @@ import {
   depthScale,
   drag,
   canMoveTo,
-  clearOfHorizon,
+  clearOfEdge,
   furthestOffset,
   moveTo,
   nudge,
+  offEdge,
+  planeIn,
+  planesIn,
   poseOf,
   offsetTo,
   sceneFor,
@@ -62,6 +66,7 @@ import {
   snapToPerspective,
 } from "./perspective";
 import {
+  Position,
   cornersOf,
   groupFrame,
   growth,
@@ -71,6 +76,7 @@ import {
   seenBox,
 } from "./group";
 import { projectGeometry } from "./project";
+import { MIN_WEIGHT } from "./projective";
 import { onlySelected, toMove, useStore } from "../state/store";
 import { evaluate } from "./expression";
 import {
@@ -1411,6 +1417,7 @@ describe("walls, floors and ceilings", () => {
     const middle = isOne ? p.x : (p.left + p.right) / 2;
     const s = Math.SQRT1_2;
     const up = o.y > p.y ? -1 : 1; // or down, from a ceiling
+    const out = o.x > middle ? -1 : 1; // from the right wall, or the left one
     const [u, v, n] = {
       page: [
         [1, 0, 0],
@@ -1426,6 +1433,11 @@ describe("walls, floors and ceilings", () => {
         [s, 0, -s],
         [0, 1, 0],
         [s, 0, s],
+      ],
+      side: [
+        [0, 0, out],
+        [0, 1, 0],
+        [out, 0, 0],
       ],
       floor: isOne
         ? [
@@ -1455,16 +1467,19 @@ describe("walls, floors and ceilings", () => {
     [two, "left"],
     [two, "floor"],
     [one, "floor"],
+    [one, "side"],
   ] as const;
 
   it("sees a plane like a camera would, and finds the way back", () => {
     const rnd = random(7);
-    for (let i = 0; i < 400; i++) {
-      const [by, plane] = kinds[i % 4];
-      // floors above and below the horizon, at 240, but not right at it
+    for (let i = 0; i < 500; i++) {
+      const [by, plane] = kinds[i % 5];
+      // floors above and below the horizon, at 240, but not right at it, and
+      // walls to both sides of the vanishing point, at 350
+      const x = rnd() * 960;
       const y = rnd() * 560;
       const o = place({
-        x: rnd() * 1000 - 100,
+        x: (x < 430 ? x : x + 40) - 100,
         y: y < 220 ? y : y + 40,
         rotation: rnd() * 360,
         plane,
@@ -1521,21 +1536,26 @@ describe("walls, floors and ceilings", () => {
   it("shows the side of a box that a view line meets first", () => {
     const rnd = random(11);
     let hits = 0;
-    let crossing = 0;
-    for (let i = 0; i < 120; i++) {
-      const [by, plane] = kinds[i % 4];
+    const crossing = { floor: 0, side: 0 };
+    for (let i = 0; i < 150; i++) {
+      const [by, plane] = kinds[i % 5];
+      const x = rnd() * 660;
       const y = rnd() * 560;
       const doc = {
-        x: rnd() * 700,
+        x: x < 330 ? x : x + 40,
         y: y < 220 ? y : y + 40,
         plane,
         scale: 0.6 + rnd(),
       };
       const { eye, middle, spot, u, v, n } = camera(doc, by);
-      // on a floor they can be lower or higher than the viewer's eyes
-      const eyes = Math.abs(doc.y - 240) / doc.scale;
-      const depth = plane === "floor" ? eyes * (0.3 + rnd()) : 60;
-      if (plane === "floor" && depth > eyes) crossing++;
+      // on a floor they can be lower or higher than the viewer's eyes, and on a
+      // side wall end before them or go past them
+      const eyes =
+        (plane === "side" ? Math.abs(doc.x - 350) : Math.abs(doc.y - 240)) /
+        doc.scale;
+      const isAround = plane === "floor" || plane === "side";
+      const depth = isAround ? eyes * (0.3 + rnd()) : 60;
+      if (isAround && depth > eyes) crossing[plane]++;
       const o = load({
         ...doc,
         modifiers: [
@@ -1543,7 +1563,7 @@ describe("walls, floors and ceilings", () => {
           mod("array", {
             count: 3,
             // side by side at different heights, or one after the other
-            ...(i % 8 < 4
+            ...(i % 10 < 5
               ? { relativeX: 1.1 + rnd(), offsetDepth: (rnd() - 0.3) * depth }
               : {
                   relativeX: rnd() * 2,
@@ -1589,8 +1609,10 @@ describe("walls, floors and ceilings", () => {
             }
             leave = Math.min(leave, Math.max(...t));
           });
-          // skip the edges, where rounding decides
-          if (Math.abs(enter - leave) < 2e-3) truth = "edge";
+          // skip the edges, where rounding decides, and what is cut off because
+          // it is almost beside the viewer
+          const isCut = enter < leave && enter < MIN_WEIGHT;
+          if (Math.abs(enter - leave) < 2e-3 || isCut) truth = "edge";
           if (truth === "edge") break;
           if (enter < leave && enter < nearest) {
             nearest = enter;
@@ -1600,9 +1622,11 @@ describe("walls, floors and ceilings", () => {
         if (truth === "edge") continue;
         const top = pieces.findLast(([{ start, segments }]) => {
           const corners = [start, ...segments.map((seg) => seg.to)];
-          const turns = corners.map((a, j) =>
-            cross(sub(corners[(j + 1) % corners.length], a), sub(p, a)),
-          );
+          const turns = corners
+            .map((a, j) =>
+              cross(sub(corners[(j + 1) % corners.length], a), sub(p, a)),
+            )
+            .filter((t) => t !== 0); // one that is cut off ends where it starts
           return turns.every((t) => t > 0) || turns.every((t) => t < 0);
         });
         const got = !top ? "nothing" : top[0].side ? "side" : "front";
@@ -1611,7 +1635,8 @@ describe("walls, floors and ceilings", () => {
       }
     }
     expect(hits).toBeGreaterThan(1000);
-    expect(crossing).toBeGreaterThan(10);
+    expect(crossing.floor).toBeGreaterThan(10);
+    expect(crossing.side).toBeGreaterThan(5);
   });
 
   it("keeps a circle on a wall round, and thins its outline with distance", () => {
@@ -1990,9 +2015,12 @@ describe("walls, floors and ceilings", () => {
 
   it("steps as far as it looks, and never to the viewer or the horizon", () => {
     for (const by of [one, two])
-      for (const plane of ["floor", "left", "right"] as const)
+      for (const plane of ["floor", "side", "left", "right"] as const)
         for (const [x, y] of [
           [300, 450],
+          [600, 100],
+          [358, 450],
+          [342, 30],
           [300, 248],
           [300, 232],
           [300, 30],
@@ -2015,6 +2043,8 @@ describe("walls, floors and ceilings", () => {
               const room = Math.min(
                 ...Object.values(ends).map((end) => distance(o, end)),
                 distance(o, by),
+                // the other way is no direction of the wall right at its end
+                plane === "side" && by === one ? Math.abs(x - 350) : Infinity,
               );
               if (room > 2 * size && Math.abs(y - 240) > 2 * size)
                 expect(length, about).toBeCloseTo(size, 6);
@@ -2154,12 +2184,12 @@ describe("walls, floors and ceilings", () => {
         expect(Math.min(...off)).toBeLessThan(0.1);
       }
     // a text is moved to where it can be seen
-    expect(clearOfHorizon(one, "floor", { x: 9, y: 240 }).y).toBe(275);
-    expect(clearOfHorizon(two, "floor", { x: 9, y: 230 }).y).toBe(210);
-    expect(clearOfHorizon(one, "floor", { x: 9, y: 300 }).y).toBe(300);
-    expect(clearOfHorizon(two, "right", { x: 9, y: 240 }).y).toBe(240);
+    expect(clearOfEdge(one, "floor", { x: 9, y: 240 }).y).toBe(275);
+    expect(clearOfEdge(two, "floor", { x: 9, y: 230 }).y).toBe(210);
+    expect(clearOfEdge(one, "floor", { x: 9, y: 300 }).y).toBe(300);
+    expect(clearOfEdge(two, "right", { x: 9, y: 240 }).y).toBe(240);
     const far = { ...one, distance: 8000 };
-    expect(clearOfHorizon(far, "floor", { x: 9, y: 300 }).y).toBe(300);
+    expect(clearOfEdge(far, "floor", { x: 9, y: 300 }).y).toBe(300);
     // on the page and on a wall a shape starts and ends where it always did
     for (const plane of ["page", "right"] as const) {
       const a = { x: 200, y: 240 };
@@ -2350,6 +2380,213 @@ describe("walls, floors and ceilings", () => {
     expect(kept.plane).toBe("left");
   });
 
+  it("does on side walls what it does on floors, turned a quarter", () => {
+    // the same with x and y swapped: a left wall is then a ceiling, and a right
+    // wall a floor
+    const turn = <T extends Vec>(p: T): T => ({ ...p, x: p.y, y: p.x });
+    const turned: Perspective = { ...one, x: one.y, y: one.x };
+    const close = (a: Position, b: Position, about: string) => {
+      const off = Math.hypot(a.x - b.x, a.y - b.y, a.scale - b.scale);
+      expect(off, about).toBeLessThan(1e-4);
+    };
+    const rnd = random(5);
+    const spot = () => ({ x: rnd() * 900 - 50, y: rnd() * 700 - 50 });
+    for (let i = 0; i < 300; i++) {
+      const about = `round ${i}`;
+      const wall = place({ ...spot(), plane: "side", scale: 0.3 + rnd() });
+      const floor = place({ ...turn(wall), plane: "floor" });
+      const [from, to] = [spot(), spot()];
+      close(
+        turn(moveTo(one, wall, to)),
+        moveTo(turned, floor, turn(to)),
+        about,
+      );
+      for (const straight of [false, true])
+        close(
+          turn(drag(one, wall, wall, to, straight)),
+          drag(turned, floor, floor, turn(to), straight),
+          about,
+        );
+      const step = { x: rnd() * 20 - 10, y: rnd() * 20 - 10 };
+      close(
+        turn(nudge(one, wall, step)),
+        nudge(turned, floor, turn(step)),
+        about,
+      );
+      expect(canMoveTo(one, wall, to)).toBe(canMoveTo(turned, floor, turn(to)));
+      expect(turn(clearOfEdge(one, "side", from))).toEqual(
+        clearOfEdge(turned, "floor", turn(from)),
+      );
+      for (const constrain of [false, true]) {
+        const draw = (by: Perspective, plane: Plane, a: Vec, b: Vec) =>
+          shapeOnPlane(by, "rect", plane, a, b, constrain, 8);
+        const drawn = draw(one, "side", from, to);
+        const other = draw(turned, "floor", turn(from), turn(to));
+        close(turn(drawn), other, about);
+        const box = drawn.shape as Extract<Shape, { kind: "rect" }>;
+        expect(other.shape).toMatchObject({
+          width: box.height,
+          height: box.width,
+        });
+        // all of it can be saved
+        const saved = load({ ...drawn, plane: "side" }, one).objects[0];
+        expect(saved).toMatchObject({ ...drawn, plane: "side" });
+      }
+    }
+    // measured from the line through the vanishing point, or from the horizon
+    const p = { x: 400, y: 200 };
+    expect(offEdge(one, "side", p)).toBe(50);
+    expect(offEdge(one, "floor", p)).toBe(-40);
+    expect(offEdge(one, "page", p)).toBeNull();
+    expect(offEdge(two, "side", p)).toBeNull();
+    // the further it is dragged out, the further from that line it starts
+    const start = { x: 350, y: 400 };
+    const wide = shapeOnPlane(
+      one,
+      "rect",
+      "side",
+      start,
+      { x: 2350, y: 500 },
+      false,
+      8,
+    );
+    const { x, y } = wide.shape as Extract<Shape, { kind: "rect" }>;
+    const pose = poseOf(one, { ...wide, plane: "side", rotation: 0 });
+    expect(pose.toCanvas({ x, y }).x).toBeCloseTo(354, 6);
+  });
+
+  it("lets things on a side wall stand out into the room", () => {
+    for (const [x, out] of [
+      [80, 1],
+      [650, -1],
+    ]) {
+      const shape = { kind: "rect", x: -40, y: -30, width: 80, height: 60 };
+      const at = { plane: "side", x, y: 400, shape };
+      const o = load(at, one).objects[0];
+      const [info] = depthHandles(o, one);
+      expect(info).toMatchObject({ plane: "side", modifierId: null });
+      expect(info.title).toContain(out > 0 ? "pull right" : "pull left");
+      const pose = poseOf(one, o);
+      const { line, to } = depthHandle(info.box, pose, 50, 1)!;
+      expectClose(line.dir, { x: out, y: 0 }, 9);
+      expect(to).toBeNull();
+      expect(furthestOffset(line)).toBe(Infinity);
+
+      // below eye level: its front, its top and the end that faces the viewer
+      const modifiers = [mod("extrude", { depth: 50 })];
+      const box = load({ ...at, modifiers }, one).objects[0];
+      const pieces = onCanvas(box, one);
+      const sides = pieces.filter(([s]) => s.side);
+      expect(pieces).toHaveLength(3);
+      expect(sides).toHaveLength(2);
+      // the wall is seen up to where it stands out
+      const seen = bounds(pieces);
+      const flat = bounds(onCanvas(o, one));
+      expect(out > 0 ? seen.minX : seen.maxX).toBeCloseTo(
+        out > 0 ? flat.minX : flat.maxX,
+        6,
+      );
+      expect(out > 0 ? seen.maxX : -seen.minX).toBeGreaterThan(
+        out > 0 ? flat.maxX : -flat.minX,
+      );
+      // its top is brighter than the end, on both walls the same
+      const [end, top] = sides.map(([p]) => p.side!.light).sort();
+      expect(end).toBeCloseTo(0.3, 6);
+      expect(top).toBeCloseTo(0.7, 6);
+    }
+  });
+
+  it("keeps a side wall when there are two points", () => {
+    expect(planesIn(one)).toEqual(["page", "side", "floor"]);
+    expect(planeIn(one, "side")).toBe("side");
+    expect(planeIn(two, "side")).toBe("left");
+    const modifiers = [mod("extrude", { depth: 40 })];
+    const at = { plane: "side", x: 200, modifiers };
+    const [side] = load(at, two).objects;
+    const [left] = load({ ...at, plane: "left" }, two).objects;
+    expect(side.plane).toBe("side"); // for when there is one again
+    expect(drawnGeometry(side, two)).toEqual(drawnGeometry(left, two));
+    expect(depthHandles(side, two)[0].plane).toBe("left");
+    // so they are on one wall together
+    expect(groupFrame(two, [side, left]).spot.plane).not.toBe("page");
+    // right at the vanishing point depth still comes towards the viewer
+    const level = place({ plane: "side", x: one.x });
+    expect(sceneFor(one, level).distance).toBeLessThan(0);
+    // the sides of two points still face the viewer when there is one
+    for (const plane of ["left", "right"] as const)
+      expect(planeIn(one, plane)).toBe("page");
+  });
+
+  it("turns a drawing into a wall without changing its looks", () => {
+    // a panel on the left wall, drawn along the guides
+    const shape = {
+      kind: "spline",
+      points: [
+        { x: -50, y: -80, corner: true },
+        { x: 50, y: -40, corner: true },
+        { x: 50, y: 60, corner: true },
+        { x: -50, y: 110, corner: true },
+      ],
+      closed: true,
+      smoothness: 1,
+    };
+    const planes = (o: SceneObject) => depthHandles(o, one).map((h) => h.plane);
+    const drawn = (x: number, y = 240) =>
+      load({ shape, plane: "page", x, y }, one).objects[0];
+    for (const x of [150, 520]) {
+      const o = drawn(x);
+      expect(planes(o)).toEqual(["page", "side"]);
+      const before = onCanvas(o, one);
+      moveToPlane(o, "side", one);
+      const after = onCanvas(o, one);
+      expect(o.x).toBe(x);
+      before[0][0].segments.forEach(({ to }, i) =>
+        expectClose(after[0][0].segments[i].to, to),
+      );
+      expect(planes(o)).toEqual(["side"]);
+    }
+    // below the horizon it can also lie on the floor, each with its own handle
+    const low = drawn(150, 480);
+    expect(planes(low)).toEqual(["page", "side", "floor"]);
+    const places = placeDepthHandles(depthHandles(low, one), low, one, 1);
+    places.forEach((p, i) =>
+      places
+        .slice(i + 1)
+        .forEach((q) => expect(distance(p!.at, q!.at)).toBeGreaterThan(20)),
+    );
+    // one that crosses the line through the vanishing point is on neither wall
+    expect(planes(drawn(330))).toEqual(["page"]);
+  });
+
+  it("puts a shape that is turned to a plane where it can be seen", () => {
+    const at = { x: 352, y: 238, plane: "page" };
+    const turned = (plane: Plane, more: object = {}) => {
+      const o = load({ ...at, ...more }, one).objects[0];
+      moveToPlane(o, plane, one);
+      return o;
+    };
+    expect(turned("side")).toMatchObject({ x: 385, y: 238, plane: "side" });
+    expect(turned("floor")).toMatchObject({ x: 352, y: 205, plane: "floor" });
+    expect(turned("side", { x: 90 })).toMatchObject({ x: 90, y: 238 });
+    expect(turned("floor", { y: 500 })).toMatchObject({ x: 352, y: 500 });
+    expect(turned("page")).toMatchObject(at);
+    // what can be seen stays, also when it is so far away that it is small
+    for (const [by, plane, spot] of [
+      [one, "floor", { x: 260, y: 255 }],
+      [one, "side", { x: 363, y: 300 }],
+      [one, "floor", { x: 380, y: 243, scale: 0.05 }],
+      [one, "side", { x: 347, y: 250, scale: 0.05 }],
+      [two, "floor", { x: 940, y: 244, scale: 0.075 }],
+      [one, "floor", { x: 260, y: 255, scale: 5 }],
+    ] as const) {
+      const o = load({ ...spot, plane }, by).objects[0];
+      const before = { ...o };
+      moveToPlane(o, by === one ? "page" : "right", by);
+      moveToPlane(o, plane, by);
+      expect(o).toEqual(before);
+    }
+  });
+
   it("snaps to vertical and both vanishing points, not to horizontal", () => {
     const from = [{ x: 300, y: 500 }];
     const snapped = (x: number, y: number) =>
@@ -2397,6 +2634,8 @@ describe("walls, floors and ceilings", () => {
       [two, "floor", [300, 500], [460, 400], [360, 330]],
       [one, "floor", [300, 500], [460, 400], [360, 330]],
       [one, "floor", [300, 40], [460, 100], [360, 150]],
+      [one, "side", [60, 300], [150, 120], [240, 260]],
+      [one, "side", [690, 300], [560, 400], [450, 180]],
     ] as const;
     const row = ([perspective, plane, ...spots]: (typeof rows)[number]) =>
       load(
@@ -2604,6 +2843,12 @@ describe("walls, floors and ceilings", () => {
       const after = placed(all, moveTogether(two, all, lead, to));
       expectClose(after[0], { x: 300, y: 290 }, 5);
       expectClose(after[1], { x: 500, y: 440 }, 5);
+      // side walls too, although the floor is closer
+      const [floor] = load([{ x: 300, y: 560, plane: "floor" }], one);
+      for (const x of [150, 500]) {
+        const [wall] = load([{ x, y: 450, plane: "side" }], one);
+        expect(leaderOf(one, [floor, wall])).toBe(wall);
+      }
     });
 
     it("stay below the horizon when it is close and they are big", () => {
@@ -2651,15 +2896,30 @@ describe("walls, floors and ceilings", () => {
       expect(shrunk.get(b)!.scale).toBeCloseTo(2 / 3, 4);
     });
 
-    it("goes into the distance on the floor and the ceiling alike", () => {
+    it("goes into the distance on both sides of a room alike", () => {
       const [floor] = row(rows[3]);
       const [ceiling] = row(rows[4]);
-      const all = [floor, ceiling];
-      const to = drag(one, floor, floor, { x: 320, y: 440 });
-      const after = placed(all, moveTogether(one, all, floor, to));
-      expect(after[0]).toMatchObject(to);
-      expectClose(after[1], { x: ceiling.x + 20, y: ceiling.y + 60 }, 5);
-      expect(after[1].scale).toBeLessThan(ceiling.scale);
+      const [left] = row(rows[5]);
+      const [right] = row(rows[6]);
+      const all = [ceiling, left, floor, right];
+      const further = (o: Vec, by: Vec) => ({ x: o.x + by.x, y: o.y + by.y });
+
+      const back = drag(one, floor, floor, { x: 320, y: 440 });
+      const onFloor = placed(all, moveTogether(one, all, floor, back));
+      expect(onFloor[2]).toMatchObject(back);
+      expectClose(onFloor[0], further(ceiling, { x: 20, y: 60 }), 5);
+      expect(onFloor[0].scale).toBeLessThan(ceiling.scale);
+      // the walls just go where the pointer does
+      expectClose(onFloor[1], further(left, { x: 20, y: -60 }), 5);
+      expectClose(onFloor[3], further(right, { x: 20, y: -60 }), 5);
+
+      const along = drag(one, left, left, { x: 100, y: 310 });
+      const onWall = placed(all, moveTogether(one, all, left, along));
+      expect(onWall[1]).toMatchObject(along);
+      expectClose(onWall[3], further(right, { x: -40, y: 10 }), 5);
+      expect(onWall[3].scale).toBeLessThan(right.scale);
+      expectClose(onWall[0], further(ceiling, { x: 40, y: 10 }), 5);
+      expectClose(onWall[2], further(floor, { x: 40, y: 10 }), 5);
     });
 
     it("get a box on the canvas when it would reach the viewer", () => {
@@ -2720,16 +2980,19 @@ describe("walls, floors and ceilings", () => {
         const p = pick([one, two]);
         let objects = load(
           Array.from({ length: 4 }, () => ({
-            x: next() * 800,
-            // not on the horizon, where a floor is neither above nor below
+            // not on the horizon, where a floor is neither above nor below, nor
+            // right at the vanishing point, where a wall is on neither side
+            x: next() < 0.4 ? next() * 340 : 360 + next() * 440,
             y: next() < 0.4 ? next() * 230 : 250 + next() * 350,
-            plane: pick(["page", "left", "right", "floor"]),
+            plane: pick(["page", "left", "right", "side", "floor"]),
             scale: 0.2 + next(),
             rotation: next() * 360,
           })),
           p,
         );
-        const sides = objects.map((o) => Math.sign(o.y - p.y));
+        const sideOf = (o: SceneObject) =>
+          [Math.sign(o.x - p.x), Math.sign(o.y - p.y)] as const;
+        const sides = objects.map(sideOf);
         for (let i = 0; i < 15; i++) {
           const lead = pick(objects);
           const frame = groupFrame(p, objects);
@@ -2749,8 +3012,9 @@ describe("walls, floors and ceilings", () => {
             expect(Number.isFinite(o.x + o.y)).toBe(true);
             expect(o.scale).toBeGreaterThan(0.000999);
             expect(o.scale).toBeLessThan(100.001);
-            if (o.plane === "floor")
-              expect(Math.sign(o.y - p.y)).toBe(sides[j]);
+            if (o.plane === "floor") expect(sideOf(o)[1]).toBe(sides[j][1]);
+            if (o.plane === "side" && p === one)
+              expect(sideOf(o)[0]).toBe(sides[j][0]);
           });
         }
       }

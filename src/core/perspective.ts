@@ -98,21 +98,37 @@ export const vanishingPoints = ({
  *   vanishing point; with two points it can't have any.
  * - "left" and "right": a wall that runs to that vanishing point. Its depth
  *   goes to the other one. Only with two points: with one they face the viewer.
+ * - "side": a wall beside the viewer, who looks along it. It is the left wall of
+ *   a room when it is to the left of the vanishing point, and the right one
+ *   otherwise; depth comes out from it, into the room. Only with one point: with
+ *   two, where the viewer has turned, it is a "left" wall.
  * - "floor": a floor when it is below the horizon, with depth going up from it,
  *   and a ceiling above the horizon, with depth hanging down.
  */
-export const PLANES = ["page", "left", "right", "floor"] as const;
+export const PLANES = ["page", "left", "right", "side", "floor"] as const;
 export type Plane = (typeof PLANES)[number];
 
 /** The planes there are to draw on. */
 export const planesIn = ({ points }: Pick<Perspective, "points">): Plane[] =>
-  points === 1 ? ["page", "floor"] : ["left", "right", "floor", "page"];
+  points === 1 ? ["page", "side", "floor"] : ["left", "right", "floor", "page"];
 
 /** The plane that `plane` amounts to with this many vanishing points. */
-export const planeIn = (
+export function planeIn(
   perspective: Pick<Perspective, "points">,
   plane: Plane,
-): Plane => (planesIn(perspective).includes(plane) ? plane : "page");
+): Plane {
+  if (planesIn(perspective).includes(plane)) return plane;
+  return plane === "side" ? "left" : "page";
+}
+
+/**
+ * The planes that are around the viewer like a room. Which side of it one is on
+ * depends on where the object is: below or above the horizon, left or right of
+ * the vanishing point. There, at 0 on this axis, it is seen edge-on and ends.
+ * Null for the other planes, which are the same everywhere.
+ */
+export const roomAxis = (plane: Plane): "x" | "y" | null =>
+  plane === "floor" ? "y" : plane === "side" ? "x" : null;
 
 /** The part of an object that says where it is. */
 export interface Placement {
@@ -172,27 +188,32 @@ const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const SLANT = Math.SQRT1_2;
 /** Light from the upper left of the page: tops are bright, undersides dark. */
 const PAGE_LIGHT = { x: -1 / Math.sqrt(5), y: -2 / Math.sqrt(5), base: 0 };
-/**
- * What stands on a floor shows its top instead of its front, so all its sides
- * are darker, the ones to the right most. Under a ceiling it is the same.
- */
-const FLOOR_LIGHT: Vec3 = [-0.4, 0, -0.8];
-const FLOOR_LIGHT_BASE = -0.5;
+/** The light in a room, for the sides of what stands out from its planes. */
+const ROOM_LIGHT: Record<"x" | "y", { from: Vec3; base: number }> = {
+  // what stands on a floor shows its top instead of its front, so all its sides
+  // are darker, the ones to the right most; under a ceiling it is the same
+  y: { from: [-0.4, 0, -0.8], base: -0.5 },
+  // on a side wall tops are bright and undersides dark, as on the page, and the
+  // side that faces the viewer is as light as on a floor
+  x: { from: [0, -0.8, -0.4], base: -0.1 },
+};
 /** A plane seen exactly edge-on has no width to draw on; keep this far off. */
 const EDGE_ON = 0.01;
 
 /**
  * The directions of a plane, as seen by a viewer who looks along z with y down:
  * its x and y axes, and its depth. For the page that would be x, y and z. As
- * seen, x runs to the right and y down, so nothing is mirrored.
+ * seen, x runs to the right and y down, so nothing is mirrored. `spot` is where
+ * on the page it is, from straight in front of the viewer.
  */
 function axesOf(
   plane: Exclude<Plane, "page">,
   isTwoPoint: boolean,
-  isBelow: boolean,
-) {
+  spot: Vec,
+): [Vec3, Vec3, Vec3] {
   const s = SLANT;
-  const down = isBelow ? 1 : -1;
+  const down = spot.y >= 0 ? 1 : -1;
+  const right = spot.x >= 0 ? 1 : -1;
   const axes: Record<typeof plane, [Vec3, Vec3, Vec3]> = {
     right: [
       [s, 0, s],
@@ -204,7 +225,14 @@ function axesOf(
       [0, 1, 0],
       [s, 0, s],
     ],
-    // further down the page is nearer on a floor, and further off on a ceiling
+    // further right on the page is nearer on the right wall, and further off on
+    // the left one
+    side: [
+      [0, 0, -right],
+      [0, 1, 0],
+      [-right, 0, 0],
+    ],
+    // further down is nearer on a floor, and further off on a ceiling
     floor: isTwoPoint
       ? [
           [s, 0, s],
@@ -230,22 +258,23 @@ const eyeOf = ({ points, x, distance, left, right }: Perspective) =>
     ? { x, distance }
     : { x: (left + right) / 2, distance: (right - left) / 2 };
 
-/** A wall, floor or ceiling through a spot on the page; null for the page itself. */
+/** The wall, floor or ceiling through a spot on the page; null for the page itself. */
 function planeAt(
   perspective: Perspective,
   { plane, x, y }: Pick<Placement, "plane" | "x" | "y">,
 ) {
   const kind = planeIn(perspective, plane);
   if (kind === "page") return null;
-  const horizon = perspective.y;
   const { x: middle, distance: eye } = eyeOf(perspective);
-  const [u, v, n] = axesOf(kind, perspective.points === 2, y >= horizon);
-  const spot: [number, number, number] = [x - middle, y - horizon, eye];
+  const from = { x: x - middle, y: y - perspective.y };
+  const [u, v, n] = axesOf(kind, perspective.points === 2, from);
+  const spot: [number, number, number] = [from.x, from.y, eye];
+  const room = roomAxis(kind);
   let distance = dot3(spot, n);
   if (Math.abs(distance) < EDGE_ON) {
-    const isFacing = distance > 0 || (distance === 0 && kind !== "floor");
+    const isFacing = distance > 0 || (distance === 0 && !room);
     const kept = isFacing ? EDGE_ON : -EDGE_ON;
-    const axis = kind === "floor" ? 1 : 0;
+    const axis = room === "y" ? 1 : 0;
     spot[axis] += (kept - distance) / n[axis];
     distance = kept;
   }
@@ -267,14 +296,13 @@ function planeAt(
     /** The way back. */
     back: invertProjective(view),
     depth: step(n),
-    light:
-      kind === "floor"
-        ? {
-            x: dot3(u, FLOOR_LIGHT),
-            y: dot3(v, FLOOR_LIGHT),
-            base: FLOOR_LIGHT_BASE,
-          }
-        : PAGE_LIGHT,
+    light: room
+      ? {
+          x: dot3(u, ROOM_LIGHT[room].from),
+          y: dot3(v, ROOM_LIGHT[room].from),
+          base: ROOM_LIGHT[room].base,
+        }
+      : PAGE_LIGHT,
   };
 }
 
@@ -403,7 +431,8 @@ export function slide(
 /**
  * Whether it doesn't move along a plane: flat on the page, past the end of its
  * wall (the vanishing point was moved across it), or on a floor level with the
- * viewer's eyes (the horizon was). There would be no way back from those.
+ * viewer's eyes or a wall right in front of them (the horizon or the vanishing
+ * point was moved to it). There would be no way back from those.
  */
 export const isMovedFreely = (
   perspective: Perspective,
@@ -411,7 +440,7 @@ export const isMovedFreely = (
 ) => {
   const plane = planeAt(perspective, o);
   if (!plane) return true;
-  return plane.kind === "floor"
+  return roomAxis(plane.kind)
     ? Math.abs(plane.distance) < o.scale
     : plane.distance < 0;
 };
@@ -461,12 +490,27 @@ export function nudge(
 }
 
 /**
+ * How far `p` is from where the plane is seen edge-on: below the horizon for a
+ * floor, to the right of the vanishing point for a side wall. Null for a plane
+ * that is the same everywhere.
+ */
+export function offEdge(
+  perspective: Perspective,
+  plane: Plane,
+  p: Vec,
+): number | null {
+  const axis = roomAxis(planeIn(perspective, plane));
+  return axis && p[axis] - perspective[axis];
+}
+
+/**
  * Where to start something when the pointer is at `p`. At the horizon a floor
  * is seen edge-on, so there it starts at least `room` further down, or up when
  * it is on the ceiling. Within `tolerance` of the horizon `towards` decides
- * which of them it is.
+ * which of them it is. The same goes for a side wall right above or below the
+ * vanishing point.
  */
-export function clearOfHorizon(
+export function clearOfEdge(
   perspective: Perspective,
   plane: Plane,
   p: Vec,
@@ -474,12 +518,14 @@ export function clearOfHorizon(
   towards = p,
   tolerance = 0,
 ): Vec {
-  if (planeIn(perspective, plane) !== "floor") return { x: p.x, y: p.y };
-  const { y: horizon } = perspective;
-  const off = p.y - horizon;
+  const { x, y } = p;
+  const axis = roomAxis(planeIn(perspective, plane));
+  if (!axis) return { x, y };
+  const edge = perspective[axis];
+  const off = p[axis] - edge;
   const side =
-    Math.sign(Math.abs(off) > tolerance ? off : towards.y - horizon) || 1;
-  return { x: p.x, y: horizon + side * Math.max(room, side * off) };
+    Math.sign(Math.abs(off) > tolerance ? off : towards[axis] - edge) || 1;
+  return { x, y, [axis]: edge + side * Math.max(room, side * off) };
 }
 
 /**
