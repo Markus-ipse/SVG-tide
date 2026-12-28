@@ -78,6 +78,7 @@ import {
   scaleTogether,
   seenBox,
 } from "./group";
+import { nearestCorner, seenCorners } from "./corners";
 import { projectGeometry } from "./project";
 import { MIN_WEIGHT, invertProjective, lift } from "./projective";
 import { addPoint, dropPoint, smoothSide, withLook } from "./sides";
@@ -3771,5 +3772,174 @@ describe("sides of extruded shapes", () => {
       .objects[0];
     dropPoint(line, 0);
     expect(sidesOf(line)).toEqual(looks);
+  });
+});
+
+describe("corners to snap to", () => {
+  const persp: Perspective = {
+    ...defaultPerspective(800, 600),
+    x: 400,
+    y: 240,
+    distance: 700,
+  };
+  const load = (o: object) =>
+    parseDoc({
+      perspective: persp,
+      objects: [{ shape: rect, x: 100, y: 50, ...o }],
+    })!.objects[0];
+  const at = (o: object, perspective = persp) =>
+    seenCorners(load(o), perspective)
+      .map((p) => `${Math.round(p.x)},${Math.round(p.y)}`)
+      .sort();
+
+  it("finds corners and ends, not where an outline runs on", () => {
+    expect(at({})).toEqual(["100,100", "100,50", "200,100", "200,50"]);
+    expect(at({ rotation: 90 })).toEqual([
+      "100,150",
+      "100,50",
+      "50,150",
+      "50,50",
+    ]);
+    expect(at({ shape: { ...rect, radius: 10 } })).toEqual([]);
+    expect(
+      at({ shape: { kind: "ellipse", cx: 0, cy: 0, rx: 40, ry: 20 } }),
+    ).toEqual([]);
+    const points = [
+      { x: 0, y: 0, corner: true },
+      { x: 50, y: 40, corner: false },
+      { x: 100, y: 0, corner: true },
+      { x: 100, y: 80, corner: true },
+    ];
+    const curve = { kind: "spline", points, smoothness: 1 };
+    const open = ["100,50", "200,130", "200,50"];
+    expect(at({ shape: curve })).toEqual(open);
+    expect(at({ shape: { ...curve, closed: true } })).toEqual(open);
+    // a point with nothing around it and one on a straight line are no corners
+    const line = polyline(
+      [0, 0, 30, 60].map((x) => ({ x, y: 0 })),
+      false,
+    );
+    expect(at({ shape: { kind: "path", pieces: [[line]] } })).toEqual([
+      "100,50",
+      "160,50",
+    ]);
+  });
+
+  it("includes the far ends of sides, and copies", () => {
+    const extruded = { modifiers: [mod("extrude", { depth: 700 })] };
+    // twice as far away: halfway to the vanishing point
+    const box = at(extruded);
+    for (const corner of ["100,50", "200,100", "300,145", "250,170"])
+      expect(box).toContain(corner);
+    // hidden behind the front
+    expect(box).not.toContain("250,145");
+    const row = { modifiers: [mod("array", { count: 2, relativeX: 2 })] };
+    expect(at(row)).toContain("400,100");
+    // seen on a floor it is somewhere else, and follows the vanishing point
+    const o = load({ plane: "floor", y: 400 });
+    const before = seenCorners(o, persp);
+    expect(seenCorners(o, persp)).toBe(before);
+    const after = seenCorners(o, { ...persp, x: 300 });
+    expect(after).not.toEqual(before);
+    const pose = poseOf(persp, o);
+    for (const [x, y] of [
+      [0, 0],
+      [100, 0],
+      [100, 50],
+      [0, 50],
+    ])
+      expect(
+        Math.min(...before.map((p) => distance(p, pose.toCanvas({ x, y })))),
+      ).toBeLessThan(1e-9);
+  });
+
+  it("finds right angles that look almost straight in perspective", () => {
+    let seed = 11;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    let flat = 0;
+    for (let round = 0; round < 400; round++) {
+      const points = round % 2 === 0 ? 1 : 2;
+      const plane = (
+        points === 1 ? ["page", "floor", "side"] : ["left", "right", "floor"]
+      )[round % 3];
+      const perspective = { ...persp, points, left: -300, right: 1100 };
+      const depth = round % 4 === 0 ? 0 : rnd(10, 300);
+      const doc = parseDoc({
+        perspective,
+        objects: [
+          {
+            shape: { ...rect, x: -50, y: -30, width: 100, height: 60 },
+            x: rnd(50, 750),
+            y: rnd(20, 580),
+            scale: rnd(0.4, 1.2),
+            rotation: round % 5 === 0 ? rnd(0, 360) : 0,
+            plane,
+            modifiers: depth ? [mod("extrude", { depth })] : [],
+          },
+        ],
+      })!;
+      const [o] = doc.objects;
+      const pose = poseOf(doc.perspective, o);
+      // seen from the other side the back is in front
+      if (depth && pose.scene.distance <= 0) continue;
+      // next to the viewer shapes are cut off
+      const corners = [
+        { x: -50, y: -30 },
+        { x: 50, y: -30 },
+        { x: 50, y: 30 },
+        { x: -50, y: 30 },
+      ];
+      if (corners.some((p) => pose.scaleAt(p) > 5 * o.scale)) continue;
+      const seen = seenCorners(o, doc.perspective);
+      for (const p of corners) {
+        const at = pose.toCanvas(p);
+        const off = Math.min(...seen.map((q) => distance(q, at)));
+        expect(off, `round ${round}, ${plane}`).toBeLessThan(1e-6);
+        flat++;
+      }
+    }
+    expect(flat).toBeGreaterThan(400);
+  });
+
+  it("finds a slight bend that was drawn, but not one in a wavy line", () => {
+    const points = [0, 100, 200].map((x) => ({ x, y: x === 100 ? 5 : 0 }));
+    const bend = { kind: "spline", points, smoothness: 1 };
+    const drawn = points.map((p) => ({ ...p, corner: true }));
+    expect(at({ shape: { ...bend, points: drawn } })).toContain("200,55");
+    expect(at({ shape: bend })).not.toContain("200,55");
+    const circle = { kind: "ellipse", cx: 0, cy: 0, rx: 90, ry: 90 };
+    const wavy = { shape: circle, modifiers: [mod("wave", { amplitude: 3 })] };
+    expect(at(wavy).length).toBeLessThan(5);
+    const round = [...Array(12).keys()].map((i) => ({
+      x: Math.cos((i / 6) * Math.PI) * 90,
+      y: Math.sin((i / 6) * Math.PI) * 90,
+    }));
+    const curve = { ...bend, points: round, closed: true };
+    expect(at({ ...wavy, shape: curve }).length).toBeLessThan(3);
+  });
+
+  it("picks the nearest one within reach", () => {
+    const objects = [
+      load({}),
+      load({ x: 205 }),
+      load({ x: 203, visible: false }),
+      load({ x: 202, shape: newText() }),
+    ];
+    const nearest = (x: number, y: number, reach = 8) =>
+      nearestCorner(objects, persp, { x, y }, reach);
+    expect(nearest(201, 51)).toEqual({ x: 200, y: 50 });
+    expect(nearest(203, 51)).toEqual({ x: 205, y: 50 });
+    expect(nearest(150, 50)).toBeNull();
+    expect(nearest(200, 60)).toBeNull();
+    expect(nearest(200, 60, 10)).toEqual({ x: 200, y: 50 });
+    // a line doesn't end where it starts
+    const taken = [{ x: 200, y: 50 }];
+    expect(nearestCorner(objects, persp, { x: 201, y: 51 }, 8, taken)).toEqual({
+      x: 205,
+      y: 50,
+    });
   });
 });

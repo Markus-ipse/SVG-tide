@@ -27,7 +27,7 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 
 - **Depth**: select any shape, text included, and pull its blue handle towards the vanishing point. This adds an Extrude modifier, so the shape stays editable, and its visible sides update when you move the shape or the vanishing point.
 - **Rows into the page**: an Array gets a square blue handle on its second copy. Pull it towards the vanishing point, or set **Offset depth** in the panel, to space the copies in depth. Combine it with Offset Y for stairs, or stack a second Array for a grid. Boxes meet exactly when Offset depth equals their Extrude depth.
-- **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely.
+- **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely. They also snap to corners of other objects, see [Editor](#editor).
 - **Single sides**: press **Pick on canvas** under Extrude and click a side of the shape, or Shift-click several. Then turn off **Show** (or press Delete) to take it away, like the side of a platform that is open towards the tracks, or give it its own **Side fill**. With "Open front" the end wall can be picked too. The sides stay the same ones when you edit the shape or add other modifiers, and copies from an Array change along. Escape or **Done** ends it.
 - **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
 
@@ -82,6 +82,7 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
 
 - Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), curve (S), text (T)
 - Pen and Curve: click points, then press Enter, double-click, or click the first point to close the shape. Pen makes sharp corners, Curve a smooth line through the points.
+- Line, Pen, Curve and dragged path points snap to the corners of other objects, also those of extruded sides and copies, so that parts drawn separately meet exactly. A blue ring shows the corner. Hold Alt to draw freely.
 - Paths stay editable: select one to drag its points, double-click the outline to add a point, double-click a point to switch between corner (diamond) and smooth (circle), and press Delete to remove the selected point. Smoothness and Closed are in the properties panel.
 - Resize and rotate handles act on the original shape; the modifiers follow
 - Select several objects: Shift + click them, draw a box around them on the empty canvas (it selects what is completely inside), press Ctrl/Cmd + A, or use Shift and Ctrl/Cmd in the Objects list. Drag one to move them all, or a corner of the box to scale them. Scaling several objects keeps their proportions and changes **Scale** in the panel, so outlines, modifiers and effects follow. Arrow keys, duplicate and delete work on all of them too. Hidden objects are not moved or scaled along.

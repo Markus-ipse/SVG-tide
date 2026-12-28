@@ -21,6 +21,7 @@ import {
   mapProjective,
   roomFor,
   seePiece,
+  seenAt,
   weightOf,
 } from "./projective";
 import { remember } from "./remember";
@@ -777,6 +778,13 @@ function liftTo({ flat, depth: step }: View, p: Vec, depth: number): Lifted {
     y: y + depth * step.y,
     w: w + depth * step.w,
   };
+}
+
+/** Where `projectGeometry` draws a point that is at some depth. */
+export function drawnPoint(scene: Scene, p: Vec, depth: number): Vec {
+  const { vanishing, distance: viewer, view } = scene;
+  if (view) return seenAt(liftTo(view, p, depth));
+  return depth === 0 ? p : lerp(vanishing, p, depthScale(depth, viewer));
 }
 
 /**

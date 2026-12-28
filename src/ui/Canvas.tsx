@@ -26,6 +26,7 @@ import {
   pathData,
   polyline,
 } from "../core/geometry";
+import { nearestCorner } from "../core/corners";
 import {
   GroupFrame,
   cornersOf,
@@ -42,7 +43,6 @@ import {
   Placement,
   Plane,
   Pose,
-  SnapOptions,
   VanishingPoint,
   DepthLine,
   clearOfEdge,
@@ -186,6 +186,8 @@ type Drag =
       start: Vec;
       screen: Vec;
     };
+
+const NO_GUIDES: GuideLine[] = [];
 
 /** How many screen pixels away still counts as on a guide or the horizon. */
 const NEAR = 8;
@@ -343,7 +345,8 @@ export function Canvas() {
   const [pen, setPen] = useState<Vec[]>([]);
   const [cursor, setCursor] = useState<Vec | null>(null);
   const [marquee, setMarquee] = useState<BBox | null>(null);
-  const [guides, setGuides] = useState<GuideLine[]>([]);
+  const [guides, setGuides] = useState(NO_GUIDES);
+  const [corner, setCorner] = useState<Vec | null>(null);
   /** The last Pen/Curve press, in screen pixels and milliseconds. */
   const penPress = useRef({ x: 0, y: 0, time: -Infinity });
   /**
@@ -372,33 +375,57 @@ export function Canvas() {
   };
 
   /**
-   * Where a point being drawn or dragged lands on the perspective guides, or
-   * null when they are off or too far away (Shift: always snap, Alt: never).
-   * Also shows the guides it landed on.
+   * Where a point being drawn or dragged lands: on a corner of another object,
+   * or on the perspective guides when they are shown. Null when nothing is near
+   * enough (Shift: always follow the guides, Alt: never snap). Also shows what
+   * it landed on. `ownId` is the object that the point is part of; it doesn't
+   * land on `taken`, the points that are next to it.
    */
   const aim = (
     e: { shiftKey: boolean; altKey: boolean },
     point: Vec,
     from: Vec[],
-    align: SnapOptions["align"] = [],
+    {
+      align = [],
+      ownId,
+      taken = [],
+    }: { align?: Vec[]; ownId?: string; taken?: Vec[] } = {},
   ): Vec | null => {
     const { doc, view } = useStore.getState();
+    const tolerance = NEAR / view.zoom;
+    const corner =
+      e.altKey || e.shiftKey
+        ? null
+        : nearestCorner(
+            doc.objects.filter((o) => o.id !== ownId),
+            doc.perspective,
+            point,
+            tolerance,
+            taken,
+          );
+    setCorner(corner);
     const hit =
-      doc.perspective.enabled && !e.altKey
+      doc.perspective.enabled && !e.altKey && !corner
         ? snapToPerspective(doc.perspective, point, {
             from,
             align,
-            tolerance: NEAR / view.zoom,
+            tolerance,
             force: e.shiftKey,
           })
         : null;
-    setGuides(hit?.guides ?? []);
-    return hit?.point ?? null;
+    setGuides(hit?.guides ?? NO_GUIDES);
+    return corner ?? hit?.point ?? null;
+  };
+
+  /** Stop showing what a point has snapped to. */
+  const clearAim = () => {
+    setGuides(NO_GUIDES);
+    setCorner(null);
   };
 
   /** Aim the next Pen/Curve point: along the last one, in line with the rest. */
   const aimPen = (e: { shiftKey: boolean; altKey: boolean }, point: Vec) =>
-    aim(e, point, pen.slice(-1), pen.slice(0, -1));
+    aim(e, point, pen.slice(-1), { align: pen.slice(0, -1) });
 
   // Track the viewport size and frame the artboard on first layout.
   useEffect(() => {
@@ -540,8 +567,14 @@ export function Canvas() {
 
   useEffect(() => {
     setPen([]);
-    setGuides([]);
+    clearAim();
   }, [tool]);
+
+  // after a change by a key or the scroll wheel it can be somewhere else, or
+  // gone; the next move of the pointer aims again
+  useEffect(() => {
+    if (!drag.current) clearAim();
+  }, [doc.objects, doc.perspective, view]);
 
   useEffect(() => {
     const isTyping = (e: KeyboardEvent) =>
@@ -614,7 +647,10 @@ export function Canvas() {
       if (
         pen.length >= 2 &&
         first &&
-        distance(first, point) < 10 / store.view.zoom
+        // zoomed in, it can be on a whole unit that is far from the pointer
+        [toCanvas(e), point].some(
+          (p) => distance(first, p) < 10 / store.view.zoom,
+        )
       ) {
         finishPen(pen, true);
       } else if (pen.length < MAX_SPLINE_POINTS && !again) {
@@ -650,6 +686,7 @@ export function Canvas() {
       const name = TOOL_NAMES[store.tool]!;
       const { perspective } = store.doc;
       const plane = planeFor(store.tool, perspective, store.drawPlane);
+      const start = (store.tool === "line" && aim(e, toCanvas(e), [])) || point;
       store.addObject(
         {
           id,
@@ -661,8 +698,8 @@ export function Canvas() {
             perspective,
             store.tool,
             plane,
-            point,
-            point,
+            start,
+            start,
             false,
             NEAR / store.view.zoom,
           ),
@@ -681,7 +718,7 @@ export function Canvas() {
         key,
         tool: store.tool,
         plane,
-        start: point,
+        start,
         screen: { x: e.clientX, y: e.clientY },
       };
       return;
@@ -866,8 +903,10 @@ export function Canvas() {
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const store = useStore.getState();
     const point = toCanvas(e);
-    if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
     const d = drag.current;
+    if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
+    // shows where a line would start
+    else if (store.tool === "line" && !d) aim(e, point, []);
     if (!d) return;
     if (clickAt.current) {
       const at = { x: e.clientX, y: e.clientY };
@@ -1019,9 +1058,9 @@ export function Canvas() {
         const from = [d.index - 1, d.index + 1]
           .filter((i) => closed || (i >= 0 && i < n))
           .map((i) => d.pose.toCanvas(points[(i + n) % n]));
-        const onGuide = aim(e, point, from);
-        const local = onGuide
-          ? d.pose.toLocal(onGuide)
+        const aimed = aim(e, point, from, { ownId: d.id, taken: from });
+        const local = aimed
+          ? d.pose.toLocal(aimed)
           : snap(d.pose.toLocal(point));
         store.updateObject(
           d.id,
@@ -1052,23 +1091,23 @@ export function Canvas() {
       case "create": {
         // in perspective, Shift locks a line to the guides instead of 45° steps
         const { perspective } = store.doc;
-        const guided = d.tool === "line" && perspective.enabled;
-        const next = guided
-          ? draggedShape(
-              d.tool,
-              d.start,
-              aim(e, point, [d.start]) ?? snap(point),
-              false,
-            )
-          : shapeOnPlane(
-              perspective,
-              d.tool,
-              d.plane,
-              d.start,
-              snap(point),
-              e.shiftKey,
-              NEAR / store.view.zoom,
-            );
+        const aimed =
+          d.tool === "line"
+            ? aim(e, point, [d.start], { ownId: d.id, taken: [d.start] })
+            : null;
+        const isGuided = d.tool === "line" && perspective.enabled;
+        const next =
+          aimed || isGuided
+            ? draggedShape(d.tool, d.start, aimed ?? snap(point), false)
+            : shapeOnPlane(
+                perspective,
+                d.tool,
+                d.plane,
+                d.start,
+                snap(point),
+                e.shiftKey,
+                NEAR / store.view.zoom,
+              );
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
       }
@@ -1080,7 +1119,7 @@ export function Canvas() {
     drag.current = null;
     setPanning(false);
     setMarquee(null);
-    if (d) setGuides([]);
+    if (d || e.type === "pointercancel") clearAim();
     const store = useStore.getState();
     const isClick = clickAt.current && e.type !== "pointercancel";
     if (d?.kind === "move" && d.clickIds && isClick) store.select(d.clickIds);
@@ -1127,6 +1166,7 @@ export function Canvas() {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onPointerLeave={() => drag.current || clearAim()}
       onDoubleClick={onDoubleClick}
     >
       <rect
@@ -1172,16 +1212,13 @@ export function Canvas() {
       </g>
 
       {doc.perspective.enabled && (
-        <>
-          <PerspectiveGuides
-            perspective={doc.perspective}
-            width={doc.width}
-            height={doc.height}
-            zoom={view.zoom}
-            interactive={tool === "select" && !spaceDown}
-          />
-          <SnapGuides guides={guides} zoom={view.zoom} />
-        </>
+        <PerspectiveGuides
+          perspective={doc.perspective}
+          width={doc.width}
+          height={doc.height}
+          zoom={view.zoom}
+          interactive={tool === "select" && !spaceDown}
+        />
       )}
 
       {selected && sidePick && (
@@ -1197,6 +1234,7 @@ export function Canvas() {
       {!selected && group.some((o) => o.visible) && tool === "select" && (
         <GroupOverlay objects={group} zoom={view.zoom} />
       )}
+      <SnapGuides guides={guides} corner={corner} zoom={view.zoom} />
       {marquee && (
         <rect
           x={marquee.minX}

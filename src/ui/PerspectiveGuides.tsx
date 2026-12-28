@@ -172,12 +172,15 @@ export function PerspectiveGuides({
   );
 }
 
-/** The guides the pointer is snapped to right now. */
+/** What a point that is being drawn or dragged has snapped to. */
 export function SnapGuides({
   guides,
+  corner,
   zoom,
 }: {
   guides: GuideLine[];
+  /** A corner of another object. */
+  corner: Vec | null;
   zoom: number;
 }) {
   const px = 1 / zoom;
@@ -193,6 +196,17 @@ export function SnapGuides({
         const b = add(from, scale(dir, FAR));
         return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
       })}
+      {corner && (
+        <circle
+          data-testid="snapped-corner"
+          cx={corner.x}
+          cy={corner.y}
+          r={10 * px}
+          fill="none"
+          strokeWidth={2 * px}
+          strokeDasharray="none"
+        />
+      )}
     </g>
   );
 }
