@@ -26,7 +26,8 @@ import {
   pathData,
   polyline,
 } from "../core/geometry";
-import { moveToCorner, nearestCorner } from "../core/corners";
+import { nearestCorner } from "../core/corners";
+import { EdgeOptions, Mark, landOnEdge, moveAgainst } from "../core/edges";
 import {
   GroupFrame,
   Position,
@@ -192,6 +193,7 @@ type Drag =
     };
 
 const NO_GUIDES: GuideLine[] = [];
+const NO_MARKS: Mark[] = [];
 
 /** How many screen pixels away still counts as on a guide or the horizon. */
 const NEAR = 8;
@@ -350,7 +352,7 @@ export function Canvas() {
   const [cursor, setCursor] = useState<Vec | null>(null);
   const [marquee, setMarquee] = useState<BBox | null>(null);
   const [guides, setGuides] = useState(NO_GUIDES);
-  const [corner, setCorner] = useState<Vec | null>(null);
+  const [marks, setMarks] = useState(NO_MARKS);
   /** The last Pen/Curve press, in screen pixels and milliseconds. */
   const penPress = useRef({ x: 0, y: 0, time: -Infinity });
   /**
@@ -380,10 +382,11 @@ export function Canvas() {
 
   /**
    * Where a point being drawn or dragged lands: on a corner of another object,
-   * or on the perspective guides when they are shown. Null when nothing is near
-   * enough (Shift: always follow the guides, Alt: never snap). Also shows what
-   * it landed on. The guides are the ones through `from`; without any it only
-   * lands on corners, and only on those that fit. `ownId` is the object that the
+   * or else on an edge, on the perspective guides when they are shown, or where
+   * these cross. Null when nothing is near enough (Shift: always follow the
+   * guides, Alt: never snap). Also shows what it landed on. The guides are the
+   * ones through `from`. It only lands on corners and edges where it fits, and on
+   * edges only `along` the line that is given. `ownId` is the object that the
    * point is part of.
    */
   const aim = (
@@ -393,43 +396,44 @@ export function Canvas() {
     {
       align = [],
       ownId,
+      along,
       fits,
-    }: {
-      align?: Vec[];
-      ownId?: string;
-      fits?: (corner: Vec) => boolean;
-    } = {},
+    }: { align?: Vec[]; ownId?: string } & EdgeOptions = {},
   ): Vec | null => {
     const { doc, view } = useStore.getState();
     const tolerance = NEAR / view.zoom;
-    const corner =
-      e.altKey || e.shiftKey
-        ? null
-        : nearestCorner(
-            doc.objects.filter((o) => o.id !== ownId),
-            doc.perspective,
-            point,
-            tolerance,
-            fits,
-          );
-    setCorner(corner);
+    const { perspective } = doc;
+    const others =
+      e.altKey || e.shiftKey ? [] : doc.objects.filter((o) => o.id !== ownId);
+    const corner = nearestCorner(others, perspective, point, tolerance, fits);
     const hit =
-      doc.perspective.enabled && !e.altKey && !corner
-        ? snapToPerspective(doc.perspective, point, {
+      perspective.enabled && !e.altKey && !corner
+        ? snapToPerspective(perspective, point, {
             from,
             align,
             tolerance,
             force: e.shiftKey,
           })
         : null;
-    setGuides(hit?.guides ?? NO_GUIDES);
-    return corner ?? hit?.point ?? null;
+    const landOn = (p: Vec, line?: GuideLine) =>
+      landOnEdge(others, perspective, p, tolerance, { along: line, fits });
+    // on along the guide to an edge, or else whichever is closest
+    const both = hit?.guides.length === 1 && landOn(hit.point, hit.guides[0]);
+    const edge = both || corner ? null : landOn(point, along);
+    const isEdge =
+      edge && (!hit || distance(edge.at, point) < distance(hit.point, point));
+    const landed = corner
+      ? { at: corner, marks: [{ at: corner }] }
+      : both || (isEdge ? edge : null);
+    setMarks(landed?.marks ?? NO_MARKS);
+    setGuides((!isEdge && hit?.guides) || NO_GUIDES);
+    return landed?.at ?? hit?.point ?? null;
   };
 
   /** Stop showing what a point has snapped to. */
   const clearAim = () => {
     setGuides(NO_GUIDES);
-    setCorner(null);
+    setMarks(NO_MARKS);
   };
 
   /** Aim the next Pen/Curve point: along the last one, in line with the rest. */
@@ -953,7 +957,7 @@ export function Canvas() {
         const met =
           e.altKey || e.shiftKey
             ? null
-            : moveToCorner(
+            : moveAgainst(
                 store.doc.objects.filter((o) => !ids.has(o.id)),
                 perspective,
                 { ...d.lead, ...next },
@@ -963,9 +967,9 @@ export function Canvas() {
         const placesFor = (to: Position) =>
           moveTogether(perspective, d.objects, d.lead, to);
         let places = met && placesFor(met.to);
-        // when another one can't come along all the way there is no corner
+        // when another one can't come along all the way it doesn't snap
         if (places?.get(d.lead) !== met?.to) places = null;
-        setCorner(met && places ? met.corner : null);
+        setMarks((places && met?.marks) || NO_MARKS);
         if (!places) {
           if (planeIn(perspective, d.lead.plane) === "page")
             Object.assign(next, snap(next));
@@ -1012,10 +1016,20 @@ export function Canvas() {
       case "resize": {
         const { toLocal, toCanvas } = d.pose;
         const held = add(toLocal(point), d.grab);
+        const start = toCanvas(held);
+        // a side only goes one way, to where an edge crosses that
+        const isSide = !d.hx || !d.hy;
+        const ahead = toCanvas(add(held, { x: d.hx, y: d.hy }));
         const corner = !fillsItsBox(d.shape)
           ? null
-          : aim(e, toCanvas(held), [], {
+          : aim(e, start, [], {
               ownId: d.id,
+              along: isSide
+                ? {
+                    from: start,
+                    dir: scale(sub(ahead, start), 1 / distance(start, ahead)),
+                  }
+                : undefined,
               fits: (corner) => {
                 const { x, y } = toLocal(corner);
                 return (
@@ -1300,7 +1314,7 @@ export function Canvas() {
       {!selected && group.some((o) => o.visible) && tool === "select" && (
         <GroupOverlay objects={group} zoom={view.zoom} />
       )}
-      <SnapGuides guides={guides} corner={corner} zoom={view.zoom} />
+      <SnapGuides guides={guides} marks={marks} zoom={view.zoom} />
       {marquee && (
         <rect
           x={marquee.minX}

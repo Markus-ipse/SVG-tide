@@ -1,3 +1,4 @@
+import { Mark } from "../core/edges";
 import {
   GuideLine,
   Perspective,
@@ -175,12 +176,12 @@ export function PerspectiveGuides({
 /** What a point that is being drawn or dragged has snapped to. */
 export function SnapGuides({
   guides,
-  corner,
+  marks,
   zoom,
 }: {
   guides: GuideLine[];
-  /** A corner of another object. */
-  corner: Vec | null;
+  /** Corners get a ring; an edge lights up, with a dot where it is touched. */
+  marks: Mark[];
   zoom: number;
 }) {
   const px = 1 / zoom;
@@ -196,17 +197,30 @@ export function SnapGuides({
         const b = add(from, scale(dir, FAR));
         return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
       })}
-      {corner && (
-        <circle
-          data-testid="snapped-corner"
-          cx={corner.x}
-          cy={corner.y}
-          r={10 * px}
-          fill="none"
-          strokeWidth={2 * px}
-          strokeDasharray="none"
-        />
-      )}
+      <g strokeWidth={2 * px} strokeDasharray="none">
+        {marks.map(({ at, edge }, i) =>
+          edge ? (
+            <g key={i} data-testid="snapped-edge">
+              <line
+                x1={edge[0].x}
+                y1={edge[0].y}
+                x2={edge[1].x}
+                y2={edge[1].y}
+              />
+              <circle cx={at.x} cy={at.y} r={3.5 * px} fill="#fff" />
+            </g>
+          ) : (
+            <circle
+              key={i}
+              data-testid="snapped-corner"
+              cx={at.x}
+              cy={at.y}
+              r={10 * px}
+              fill="none"
+            />
+          ),
+        )}
+      </g>
     </g>
   );
 }

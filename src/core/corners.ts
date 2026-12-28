@@ -1,6 +1,8 @@
 import { SceneObject } from "./document";
 import { evaluateStack, stackOf } from "./evaluate";
+import { cornersOf as cornersOfBox } from "./group";
 import {
+  BBox,
   Geometry,
   Piece,
   Segment,
@@ -74,19 +76,22 @@ function cornersOf(outline: Subpath): Vec[] {
 }
 
 /** A corner in the object's own coordinates, before it is seen. */
-interface Corner {
+export interface Corner {
   p: Vec;
   depth: number;
   /** What it is a corner of; none for a box, which is always shown whole. */
   piece?: Piece;
 }
 
+/** A straight edge as it is seen on the canvas. */
+export type Edge = readonly [Vec, Vec];
+
 /**
  * The corners that a shape has by itself, at its front and its back. A right
  * angle on a floor can look almost straight, so what is drawn doesn't tell that
  * there is a corner.
  */
-const cornersWithin = remember((flat: Geometry): Corner[] =>
+export const cornersWithin = remember((flat: Geometry): Corner[] =>
   flat.flatMap((piece) => {
     const { near, far } = piece[0]?.depth ?? { near: 0, far: 0 };
     const corners = piece.flatMap(cornersOf);
@@ -97,7 +102,7 @@ const cornersWithin = remember((flat: Geometry): Corner[] =>
 );
 
 /** Tells whether something is drawn at a point, and not hidden by the front. */
-function isDrawnIn(drawn: Geometry): (p: Vec) => boolean {
+export function isDrawnIn(drawn: Geometry): (p: Vec) => boolean {
   // two numbers in one: on the canvas and far around it all of them differ
   const spot = (x: number, y: number) =>
     Math.round(x * 1000) * 2 ** 26 + Math.round(y * 1000);
@@ -114,23 +119,55 @@ function isDrawnIn(drawn: Geometry): (p: Vec) => boolean {
 }
 
 /** From an object's own coordinates to the canvas. */
-function seenFrom(scene: Scene, o: Vec): (corner: Corner) => Vec {
+export function seenFrom(scene: Scene, o: Vec): (corner: Corner) => Vec {
   const turn = rotation(scene.rotation);
   return ({ p, depth }) => add(o, applyMat(turn, drawnPoint(scene, p, depth)));
 }
 
-const known = new WeakMap<
-  SceneObject,
-  { perspective: Perspective; corners: Vec[] }
->();
+/** The straight parts of an outline, except for ones without any length. */
+export function edgesOf(outline: Subpath): Edge[] {
+  let from = outline.start;
+  return explicitSegments(outline).flatMap((seg) => {
+    const edge: Edge = [from, seg.to];
+    from = seg.to;
+    return seg.type === "L" && distance(...edge) > 1e-6 ? [edge] : [];
+  });
+}
+
+interface Seen {
+  perspective: Perspective;
+  corners: Vec[];
+  edges: Edge[];
+  /** Around all of them. */
+  box: BBox;
+}
+
+function boxAround(points: Vec[]): BBox {
+  const box = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+  };
+  for (const { x, y } of points) {
+    box.minX = Math.min(box.minX, x);
+    box.minY = Math.min(box.minY, y);
+    box.maxX = Math.max(box.maxX, x);
+    box.maxY = Math.max(box.maxY, y);
+  }
+  return box;
+}
+
+const known = new WeakMap<SceneObject, Seen>();
 
 /**
- * The corners of an object as it is seen on the canvas, also those of its sides
- * and copies. Remembered, because it is asked for at every move of the pointer.
+ * The corners and straight edges of an object as it is seen on the canvas, also
+ * those of its sides and copies. Remembered, because they are asked for at every
+ * move of the pointer.
  */
-export function seenCorners(o: SceneObject, perspective: Perspective): Vec[] {
+function seenOf(o: SceneObject, perspective: Perspective): Seen {
   const found = known.get(o);
-  if (found?.perspective === perspective) return found.corners;
+  if (found?.perspective === perspective) return found;
   const scene = sceneFor(perspective, o);
   const flat = evaluateStack(o.shape, o.modifiers);
   const drawn = projectGeometry(flat, scene);
@@ -141,15 +178,47 @@ export function seenCorners(o: SceneObject, perspective: Perspective): Vec[] {
           .map(({ p, depth }) => drawnPoint(scene, p, depth))
           .filter(isDrawnIn(drawn));
   const turn = rotation(scene.rotation);
-  const corners = [...inPlace, ...drawn.flat().flatMap(cornersOf)].map((p) =>
-    add(o, applyMat(turn, p)),
-  );
-  known.set(o, { perspective, corners });
-  return corners;
+  const toCanvas = (p: Vec) => add(o, applyMat(turn, p));
+  const outlines = drawn.flat();
+  const corners = [...inPlace, ...outlines.flatMap(cornersOf)].map(toCanvas);
+  const edges = outlines
+    .flatMap(edgesOf)
+    .map(([a, b]): Edge => [toCanvas(a), toCanvas(b)]);
+  const box = boxAround([...corners, ...edges.flat()]);
+  const seen = { perspective, corners, edges, box };
+  known.set(o, seen);
+  return seen;
 }
 
+export const seenCorners = (o: SceneObject, perspective: Perspective) =>
+  seenOf(o, perspective).corners;
+
+export const seenEdges = (o: SceneObject, perspective: Perspective) =>
+  seenOf(o, perspective).edges;
+
 /** Whether others snap to its corners. In letters there is always one near. */
-const hasCorners = (o: SceneObject) => o.visible && o.shape.kind !== "text";
+export const hasCorners = (o: SceneObject) =>
+  o.visible && o.shape.kind !== "text";
+
+/** The objects that could catch one of the points, to leave out all others. */
+export function nearby(
+  objects: SceneObject[],
+  perspective: Perspective,
+  points: Vec[],
+  reach: number,
+): SceneObject[] {
+  const near = boxAround(points);
+  return objects.filter((o) => {
+    if (!hasCorners(o)) return false;
+    const { box } = seenOf(o, perspective);
+    return (
+      box.minX <= near.maxX + reach &&
+      box.maxX >= near.minX - reach &&
+      box.minY <= near.maxY + reach &&
+      box.maxY >= near.minY - reach
+    );
+  });
+}
 
 /**
  * The corner of a visible object closest to `p`, or null when none is within
@@ -164,8 +233,7 @@ export function nearestCorner(
   fits: (corner: Vec) => boolean = () => true,
 ): Vec | null {
   let nearest: Vec | null = null;
-  for (const o of objects) {
-    if (!hasCorners(o)) continue;
+  for (const o of nearby(objects, perspective, [p], reach)) {
     for (const corner of seenCorners(o, perspective)) {
       const d = distance(corner, p);
       if (d > reach || !fits(corner)) continue;
@@ -177,14 +245,11 @@ export function nearestCorner(
 }
 
 /** The corners that an object is placed by: its own, or else those of its box. */
-function cornersToMove(o: SceneObject): Corner[] {
+export function cornersToMove(o: SceneObject): Corner[] {
   if (!hasCorners(o)) return [];
   const corners = cornersWithin(stackOf(o.shape)(o.modifiers));
   if (corners.length) return corners;
-  const { minX, minY, maxX, maxY } = shapeBounds(o.shape);
-  return [minX, maxX].flatMap((x) =>
-    [minY, maxY].map((y) => ({ p: { x, y }, depth: 0 })),
-  );
+  return cornersOfBox(shapeBounds(o.shape)).map((p) => ({ p, depth: 0 }));
 }
 
 interface Pair<T> {
@@ -194,7 +259,7 @@ interface Pair<T> {
 }
 
 /** Among lots of corners it is enough to try the closest ones. */
-const MAX_PAIRS = 100;
+export const MAX_PAIRS = 100;
 /** So close together that it hardly matters which one it is. */
 const MAX_IN_SQUARE = 100;
 
@@ -257,9 +322,13 @@ export function moveToCorner(
 ): { to: Pick<Placement, "x" | "y" | "scale">; corner: Vec } | null {
   const grip: Corner = { p: held, depth: 0 };
   const seen = seenFrom(sceneFor(perspective, o), o);
+  const own = cornersToMove(o).map((corner) => ({ corner, at: seen(corner) }));
+  const ends = own.map(({ at }) => at);
   const pairs = closestPairs(
-    cornersToMove(o).map((corner) => ({ corner, at: seen(corner) })),
-    objects.filter(hasCorners).flatMap((it) => seenCorners(it, perspective)),
+    own,
+    nearby(objects, perspective, ends, reach).flatMap((it) =>
+      seenCorners(it, perspective),
+    ),
     reach,
   );
   for (const { from, to: corner } of pairs) {

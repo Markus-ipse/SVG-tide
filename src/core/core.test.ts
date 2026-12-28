@@ -73,7 +73,9 @@ import {
   poseOf,
   offsetTo,
   sceneFor,
+  lineThrough,
   slide,
+  slideOnto,
   snapToPerspective,
 } from "./perspective";
 import {
@@ -86,7 +88,8 @@ import {
   scaleTogether,
   seenBox,
 } from "./group";
-import { moveToCorner, nearestCorner, seenCorners } from "./corners";
+import { moveToCorner, nearestCorner, seenCorners, seenEdges } from "./corners";
+import { landOnEdge, moveAgainst } from "./edges";
 import { projectGeometry } from "./project";
 import { MIN_WEIGHT, invertProjective, lift } from "./projective";
 import { addPoint, dropPoint, smoothSide, withLook } from "./sides";
@@ -99,8 +102,10 @@ import {
   compose,
   cross,
   distance,
+  dot,
   lerp,
   rotation,
+  scale,
   sub,
   toRadians,
   translation,
@@ -4072,6 +4077,354 @@ describe("corners to snap to", () => {
       1e-6,
     );
     expect(distance({ ...a, ...met.to }, a)).toBeLessThan(8);
+  });
+
+  /** A line from `a` to `b`, flat on the page. */
+  const lineFrom = (a: Vec, b: Vec) =>
+    load({
+      shape: { kind: "path", pieces: [[polyline([a, b], false)]] },
+      x: 0,
+      y: 0,
+    });
+  const offEdge = ([a, b]: readonly [Vec, Vec], p: Vec) => {
+    const along = sub(b, a);
+    const t = dot(sub(p, a), along) / dot(along, along);
+    return distance(lerp(a, b, Math.min(1, Math.max(0, t))), p);
+  };
+
+  it("lands points on edges, in whole units where that is possible", () => {
+    // from 100, 50 to 200, 100
+    const box = load({});
+    const land = (p: Vec, options = {}, objects = [box]) =>
+      landOnEdge(objects, persp, p, 8, options);
+    expect(land({ x: 150.3, y: 96.2 })).toEqual({
+      at: { x: 150, y: 100 },
+      marks: [
+        {
+          at: { x: 150, y: 100 },
+          edge: [
+            { x: 200, y: 100 },
+            { x: 100, y: 100 },
+          ],
+        },
+      ],
+    });
+    expect(land({ x: 203.7, y: 70.8 })?.at).toEqual({ x: 200, y: 71 });
+    // less far than corners
+    expect(land({ x: 150, y: 94 })).toBeNull();
+    expect(land({ x: 150, y: 75 })).toBeNull();
+    // where it fits
+    const fits = ({ y }: Vec) => y !== 100;
+    expect(land({ x: 150, y: 98 }, { fits })).toBeNull();
+    // along a line it stays on that
+    const along = { from: { x: 0, y: 0 }, dir: { x: 0.8, y: 0.6 } };
+    const p = { x: 130, y: 97.5 };
+    expect(land(p)?.at).toEqual({ x: 130, y: 100 });
+    expect(
+      distance(land(p, { along })!.at, { x: 400 / 3, y: 100 }),
+    ).toBeLessThan(1e-9);
+    const level = { from: p, dir: { x: 1, y: 0 } };
+    expect(land(p, { along: level })).toBeNull();
+    // where two edges cross
+    const slanted = lineFrom({ x: 140, y: 60 }, { x: 160, y: 140 });
+    const met = land({ x: 152, y: 97 }, {}, [box, slanted])!;
+    expect(distance(met.at, { x: 150, y: 100 })).toBeLessThan(1e-9);
+    expect(met.marks).toHaveLength(2);
+    // off the page's directions it is exact
+    const on = land({ x: 145, y: 82 }, {}, [slanted])!.at;
+    expect(
+      offEdge(
+        [
+          { x: 140, y: 60 },
+          { x: 160, y: 140 },
+        ],
+        on,
+      ),
+    ).toBeLessThan(1e-9);
+    expect(on.x % 1).not.toBe(0);
+    const hidden = load({ visible: false });
+    expect(land({ x: 150, y: 98 }, {}, [hidden])).toBeNull();
+    const text = load({ shape: newText(), x: 150, y: 100 });
+    expect(land({ x: 150, y: 100 }, {}, [text])).toBeNull();
+  });
+
+  it("moves an object against an edge, and into the nook of two", () => {
+    const wall = load({ shape: { ...rect, width: 20, height: 300 }, x: 300 });
+    const floor = load({ shape: { ...rect, width: 300, height: 20 }, y: 300 });
+    const move = (moved: object, objects = [wall, floor], held = ORIGIN) =>
+      moveAgainst(objects, persp, load(moved), held, 8);
+    // its right side to the left of the wall, at 300
+    const met = move({ x: 203.4, y: 122.6 })!;
+    expect(met.to).toEqual({ x: 200, y: 123, scale: 1 });
+    expect(met.marks).toHaveLength(1);
+    expect(met.marks[0].at.x).toBe(300);
+    // both, though the corner of the wall and the one of the floor are far off
+    const nook = move({ x: 197.6, y: 252.7 })!;
+    expect(nook.to.x).toBeCloseTo(200);
+    expect(nook.to.y).toBeCloseTo(250);
+    expect(nook.marks).toHaveLength(2);
+    expect(move({ x: 206, y: 120 })).toBeNull();
+    // corners come first
+    expect(move({ x: 203, y: 53 })!.marks[0].edge).toBeUndefined();
+
+    // something long against something short: now it is its own edge that touches
+    const long = { shape: { ...rect, width: 20, height: 300 }, x: 77, y: -80 };
+    const own = move(long, [load({})])!;
+    expect(own.to).toEqual({ x: 80, y: -80, scale: 1 });
+    expect(own.marks[0].at.x).toBe(100);
+    // round things go by their box
+    const ellipse = { kind: "ellipse", cx: 50, cy: 25, rx: 50, ry: 25 };
+    expect(move({ shape: ellipse, x: 203, y: 120 })?.to.x).toBe(200);
+    const beside = lineTo({ x: 253, y: 118 });
+    expect(move({ shape: ellipse, x: 203, y: 120 }, [beside])?.to.y).toBe(118);
+    const text = { shape: newText(), x: 0, y: 0 };
+    const { maxX, minX, minY } = shapeBounds(text.shape);
+    expect(move({ ...text, x: 299 - maxX, y: 200 - minY })).toBeNull();
+    const above = lineTo({ x: (minX + maxX) / 2, y: minY - 1 });
+    expect(move(text, [above])).toBeNull();
+    const [a, b] = seenEdges(load(text), persp)[0];
+    expect(move(text, [lineTo(lerp(a, b, 0.5))])).toBeNull();
+    // the back of a box that is hidden behind its front
+    const deep = { modifiers: [mod("extrude", { depth: 700 })], x: 100, y: 50 };
+    const under = lineFrom({ x: 252, y: 0 }, { x: 251, y: 160 });
+    expect(move(deep, [under])).toBeNull();
+    const right = lineFrom({ x: 302, y: 120 }, { x: 302, y: 160 });
+    expect(move(deep, [right])?.marks[0].at.x).toBeCloseTo(302);
+    // and an edge that runs from the front to the back
+    const between = lineTo({ x: 250, y: 100 });
+    const met2 = move(deep, [between])!;
+    const across = met2.marks[0].edge!.map(({ x }) => Math.round(x / 50));
+    expect(across.sort()).toEqual([4, 6]);
+  });
+
+  it("only touches with edges that are drawn", () => {
+    const by = { ...persp, distance: 700 } as Perspective;
+    const thing = (params: object, shape: object = {}) =>
+      load({
+        shape: { ...rect, width: 200, height: 150, ...shape },
+        x: 100,
+        y: 320,
+        modifiers: [mod("extrude", { depth: 700, ...params })],
+      });
+    const hide = (...keys: string[]) => ({
+      sides: Object.fromEntries(keys.map((key) => [key, { hidden: true }])),
+    });
+    const notch = [
+      [0, 0],
+      [200, 0],
+      [200, 50],
+      [60, 50],
+      [60, 100],
+      [200, 100],
+      [200, 150],
+      [0, 150],
+    ].map(([x, y]) => ({ x, y }));
+    const c = { kind: "path", pieces: [[polyline(notch, true)]] };
+    let [touched, spots] = [0, 0];
+    for (const o of [
+      thing({ openFront: true, ...hide("0") }),
+      thing(hide("0", "1")),
+      thing(hide("1", "2")),
+      thing({ depth: 300 }, c),
+      thing({ depth: 30 }, c),
+    ]) {
+      const drawn = seenEdges(o, by);
+      for (let x = 60; x <= 420; x += 9)
+        for (let y = 240; y <= 490; y += 7) {
+          const met = moveAgainst([lineTo({ x, y })], by, o, ORIGIN, 8);
+          spots++;
+          for (const { at, edge } of met?.marks ?? []) {
+            if (!edge) continue;
+            touched++;
+            const next = seenEdges({ ...o, ...met!.to }, by);
+            const isMine = next.some((it) => offEdge(it, at) < 2e-3);
+            const isOther = drawn.length > 0 && offEdge(edge, at) < 2e-3;
+            expect(isMine && isOther, `${x}, ${y}`).toBe(true);
+          }
+        }
+    }
+    expect(spots).toBeGreaterThan(1000);
+    expect(touched).toBeGreaterThan(100);
+  });
+
+  it("catches with an edge that goes on past the viewer", () => {
+    const o = load({
+      shape: { ...rect, width: 300, height: 5000 },
+      plane: "floor",
+      scale: 0.3,
+      x: 300,
+      y: 300,
+    });
+    const long = seenEdges(o, persp)
+      .slice()
+      .sort((a, b) => distance(...b) - distance(...a))[0];
+    const p = add(lerp(...long, 0.3), { x: 3, y: 0 });
+    const met = moveAgainst([lineTo(p)], persp, o, ORIGIN, 8)!;
+    expect(met.marks[0].edge).toBeDefined();
+    const next = seenEdges({ ...o, ...met.to }, persp);
+    expect(next.some((it) => offEdge(it, p) < 2e-3)).toBe(true);
+  });
+
+  it("only lights edges that the point is on", () => {
+    const rounded = load({
+      shape: { ...rect, width: 200, height: 100, radius: 40 },
+      x: 0,
+      y: 0,
+    });
+    const upright = lineFrom({ x: 165, y: -60 }, { x: 165, y: 60 });
+    const objects = [rounded, upright];
+    const landed = landOnEdge(objects, persp, { x: 160.5, y: -1 }, 16)!;
+    expect(
+      landed.marks.every(({ at, edge }) => offEdge(edge!, at) < 2e-3),
+    ).toBe(true);
+    // along a wave it doesn't jump from joint to joint
+    const waved = load({ modifiers: [mod("wave", {})] });
+    const wave = seenEdges(waved, persp);
+    for (const [a, b] of wave) {
+      const p = add(lerp(a, b, 0.5), { x: 0.2, y: 0.2 });
+      const on = landOnEdge([waved], persp, p, 8);
+      if (!on) continue;
+      expect(on.marks).toHaveLength(1);
+      expect(distance(on.at, p)).toBeLessThan(1.5);
+    }
+  });
+
+  it("doesn't slide along an edge by itself", () => {
+    for (let turn = 1; turn < 180; turn += 7) {
+      const dir = {
+        x: Math.cos(toRadians(turn)),
+        y: Math.sin(toRadians(turn)),
+      };
+      const wall = lineFrom(scale(dir, -900), scale(dir, 900));
+      const out = { x: -dir.y, y: dir.x };
+      // two of its corners reach the edge at the same time
+      const at = add(scale(dir, 3 * turn), scale(out, 3.3));
+      const box = load({ ...at, rotation: turn });
+      const { to, marks } = moveAgainst([wall], persp, box, ORIGIN, 8)!;
+      expect(marks).toHaveLength(1);
+      expect(dot(sub(to, box), dir)).toBeCloseTo(0, 4);
+      expect(dot(sub(to, box), out)).toBeCloseTo(-3.3, 4);
+      // one line, worked out from other points on it
+      const on = (k: number) => ({ ...add(scale(dir, k), out), w: 1 });
+      const [first, second] = [0, 100].map((x) => ({
+        p: { x, y: 0 },
+        depth: 0,
+        line: lineThrough(on(x - 61.7), on(x * 3.1 + 7.9)),
+      }));
+      expect(slideOnto(persp, box, [first, second])).toBeNull();
+      // the same edge twice, or almost, isn't a crossing
+      const twin = lineFrom(
+        add(scale(dir, -900), scale(out, 1e-7)),
+        add(scale(dir, 900), scale(out, -1e-7)),
+      );
+      const p = add(scale(dir, turn), scale(out, 2));
+      const landed = landOnEdge([wall, twin], persp, p, 8)!;
+      expect(landed.marks).toHaveLength(1);
+      expect(distance(landed.at, scale(dir, turn))).toBeLessThan(1);
+    }
+  });
+
+  it("touches with its own edges, also in perspective", () => {
+    let [stays, twice] = [0, 0];
+    for (let round = 0; round < 60; round++) {
+      const plane = (["floor", "side", "floor"] as const)[round % 3];
+      const o = load({
+        shape: { ...rect, x: -60, y: -80, width: 120, height: 160 },
+        plane,
+        x: 120 + round,
+        y: plane === "floor" ? 480 - round : 330,
+        modifiers: round % 2 ? [mod("extrude", { depth: 150 })] : [],
+      });
+      const edges = seenEdges(o, persp).filter(([a, b]) => distance(a, b) > 40);
+      const middle = ([a, b]: readonly [Vec, Vec]) => lerp(a, b, 0.5);
+      for (const edge of edges) {
+        const met = moveAgainst([lineTo(middle(edge))], persp, o, ORIGIN, 8);
+        if (!met) continue;
+        // there already
+        expect(distance(met.to, o)).toBeLessThan(1e-3);
+        stays++;
+      }
+      // moved a bit away from two of them it finds its way back
+      const objects = [edges[0], edges[1]].map((edge) => lineTo(middle(edge)));
+      const away = { ...o, ...slide(persp, o, { x: 1.5, y: 1 }) };
+      const back = moveAgainst(objects, persp, away, ORIGIN, 8);
+      if (back?.marks.length === 2 && distance(back.to, o) < 1e-2) twice++;
+    }
+    expect(stays).toBeGreaterThan(300);
+    expect(twice).toBeGreaterThan(40);
+  });
+
+  it("moves objects exactly to edges, along their own plane", () => {
+    let seed = 41;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    let [byCorner, byEdge, twice] = [0, 0, 0];
+    for (let round = 0; round < 900; round++) {
+      const points = round % 2 === 0 ? 1 : 2;
+      const plane = (
+        points === 1 ? ["page", "floor", "side"] : ["left", "right", "floor"]
+      )[round % 3] as Plane;
+      const by = { ...persp, points, left: -300, right: 1100 } as Perspective;
+      const depth = round % 4 === 0 ? 0 : rnd(10, 200);
+      const o = parseDoc({
+        perspective: by,
+        objects: [
+          {
+            shape: { ...rect, x: -40, y: -30, width: 80, height: 60 },
+            x: rnd(50, 750),
+            y: rnd(20, 580),
+            scale: rnd(0.4, 1.2),
+            rotation: round % 5 === 0 ? rnd(0, 360) : 0,
+            plane,
+            modifiers: depth ? [mod("extrude", { depth })] : [],
+          },
+        ],
+      })!.objects[0];
+      const label = `round ${round}, ${plane}`;
+      const pick = <T>(list: T[]) => list[Math.floor(rnd(0, list.length))];
+      const near = (p: Vec) => add(p, { x: rnd(-3, 3), y: rnd(-3, 3) });
+      const around = (p: Vec) => {
+        const turn = rnd(0, Math.PI);
+        const out = { x: 60 * Math.cos(turn), y: 60 * Math.sin(turn) };
+        return lineFrom(sub(p, out), add(p, out));
+      };
+      const isWall = round % 2 === 0 || round % 7 === 0;
+      const [a, b] = pick(seenEdges(o, by));
+      const others = isWall
+        ? [pick(seenCorners(o, by)), pick(seenCorners(o, by))]
+            .slice(0, 1 + (round % 3))
+            .map((p) => around(near(p)))
+        : [lineTo(near(lerp(a, b, rnd(0.2, 0.8))))];
+      const found = moveAgainst(others, by, o, ORIGIN, 8);
+      if (!found) continue;
+      const next = { ...o, ...found.to };
+      expect(distance(next, o), label).toBeLessThan(8.6);
+      const back = moveTo(by, next, o);
+      expect(back.scale, label).toBeCloseTo(o.scale, 6);
+      for (const { at, edge } of found.marks) {
+        if (!edge) continue;
+        expect(offEdge(edge, at), label).toBeLessThan(1.1e-3);
+        const isOnOther = others
+          .flatMap((it) => seenEdges(it, by))
+          .some((it) => offEdge(it, at) < 1.1e-3);
+        const [own, theirs] = [next, null].map((it) =>
+          it ? seenCorners(it, by) : others.flatMap((x) => seenCorners(x, by)),
+        );
+        const touchesIt = isOnOther && own.some((p) => distance(p, at) < 2e-3);
+        const isTouched =
+          theirs.some((p) => distance(p, at) < 2e-3) &&
+          seenEdges(next, by).some((it) => offEdge(it, at) < 2e-3);
+        expect(touchesIt || isTouched, label).toBe(true);
+        if (touchesIt) byCorner++;
+        else byEdge++;
+      }
+      if (found.marks.length > 1) twice++;
+    }
+    expect(byCorner).toBeGreaterThan(200);
+    expect(byEdge).toBeGreaterThan(100);
+    expect(twice).toBeGreaterThan(40);
   });
 
   it("draws shapes exactly from corner to corner, on every plane", () => {

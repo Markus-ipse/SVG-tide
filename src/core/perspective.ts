@@ -558,33 +558,114 @@ export function drag(
     : slide(perspective, o, by);
 }
 
+/** 200 and not 200.00000000000003 */
+const withoutNoise = ({
+  x,
+  y,
+  scale,
+}: Pick<Placement, "x" | "y" | "scale">) => {
+  const clean = (n: number) => Math.round(n * 1e6) / 1e6;
+  return { x: clean(x), y: clean(y), scale };
+};
+
+/** A line on the canvas: all points where a·x + b·y + c is 0. */
+export type Line = readonly [a: number, b: number, c: number];
+
+/** The line through two points as they are seen, or from one in a direction. */
+export const lineThrough = (p: Lifted, q: Lifted): Line => [
+  p.y * q.w - p.w * q.y,
+  p.w * q.x - p.x * q.w,
+  p.x * q.y - p.y * q.x,
+];
+
+const fromLine = ([a, b, c]: Line, { x, y, w }: Lifted) =>
+  a * x + b * y + c * w;
+
+/** A point of an object, `p` at some depth, that should be seen on a line. */
+export interface Target {
+  p: Vec;
+  depth: number;
+  line: Line;
+}
+
+/** Where a local point at some depth is seen on the canvas, with its weight. */
+export function liftedOf(perspective: Perspective, o: Placement) {
+  const plane = planeAt(perspective, o);
+  const view = plane?.view ?? AS_IS;
+  const step = plane?.depth ?? pageDepth(perspective, o);
+  const turn = compose(
+    rotation(toRadians(o.rotation)),
+    scaling(o.scale, o.scale),
+  );
+  return (p: Vec, depth: number): Lifted => {
+    const { x, y, w } = lift(view, applyMat(turn, p));
+    const far = depth * o.scale;
+    const weight = w + far * step.w;
+    return {
+      x: x + far * step.x + o.x * weight,
+      y: y + far * step.y + o.y * weight,
+      w: weight,
+    };
+  };
+}
+
 /**
- * The placement after moving the object along its plane until its local point
- * `p`, at some depth, is seen at `to`. Null when there is no such place on the
- * plane. It doesn't go past the limits for its scale, so `p` can end up short.
+ * The placement after moving the object along its plane until two of its points
+ * are each seen on a line. Null when there is no such place on the plane. It
+ * doesn't go past the limits for its scale, so they can end up short.
  */
-export function bringTo(
+export function slideOnto(
+  perspective: Perspective,
+  o: Placement,
+  targets: readonly [Target, Target],
+): Pick<Placement, "x" | "y" | "scale"> | null {
+  const plane = planeAt(perspective, o);
+  if (plane && isMovedFreely(perspective, o)) return null;
+  const lifted = liftedOf(perspective, o);
+  // a step along the plane moves all points by the same, before they are seen
+  const [a, b, , d, e, , g, h] = plane?.view ?? AS_IS;
+  const right = { x: a + o.x * g, y: d + o.y * g, w: g };
+  const down = { x: b + o.x * h, y: e + o.y * h, w: h };
+  const [first, second] = targets.map(({ p, depth, line }) => {
+    const from = lifted(p, depth);
+    return {
+      from,
+      off: -fromLine(line, from),
+      slope: { x: fromLine(line, right), y: fromLine(line, down) },
+    };
+  });
+  const across = cross(first.slope, second.slope);
+  const lengths = [first, second].map(({ slope }) =>
+    Math.hypot(slope.x, slope.y),
+  );
+  // moving along one line it stays on the other as well, or never gets there
+  if (!(Math.abs(across) > 1e-9 * lengths[0] * lengths[1])) return null;
+  const by = scale(
+    {
+      x: first.off * second.slope.y - second.off * first.slope.y,
+      y: second.off * first.slope.x - first.off * second.slope.x,
+    },
+    1 / across,
+  );
+  // the same line of sight also goes on behind the viewer
+  const isInFront = [first, second].every(
+    ({ from }) => from.w + by.x * right.w + by.y * down.w > 0,
+  );
+  return isInFront ? withoutNoise(slide(perspective, o, by)) : null;
+}
+
+/** `slideOnto`, until one point is seen at `to`. */
+export const bringTo = (
   perspective: Perspective,
   o: Placement,
   p: Vec,
   depth: number,
   to: Vec,
-): Pick<Placement, "x" | "y" | "scale"> | null {
-  const plane = planeAt(perspective, o);
-  if (plane && isMovedFreely(perspective, o)) return null;
-  // everything at this depth is on a plane of its own, seen from the same spot
-  const [a, b, c, d, e, f, g, h, i] = plane?.view ?? AS_IS;
-  const step = plane?.depth ?? pageDepth(perspective, o);
-  const far = depth * o.scale;
-  const [x0, y0, w0] = [c + far * step.x, f + far * step.y, i + far * step.w];
-  const layer: Projective = [a, b, x0, d, e, y0, g, h, w0];
-  const { x, y, w } = lift(invertProjective(layer), sub(to, o));
-  const at = { x: x / w, y: y / w };
-  // the same line of sight also goes on behind the viewer
-  if (!(lift(layer, at).w > 0)) return null;
-  const from = applyMat(rotation(toRadians(o.rotation)), scale(p, o.scale));
-  return slide(perspective, o, sub(at, from));
-}
+) =>
+  slideOnto(perspective, o, [
+    { p, depth, line: [1, 0, -to.x] },
+    { p, depth, line: [0, 1, -to.y] },
+  ]);
 
 /** The placement after moving the origin to where `p` is seen. */
 export function moveTo(
@@ -592,9 +673,7 @@ export function moveTo(
   o: Pick<Placement, "plane" | "x" | "y" | "scale">,
   p: Vec,
 ): Pick<Placement, "x" | "y" | "scale"> {
-  const { x, y, scale } = drag(perspective, o, o, p);
-  const clean = (n: number) => Math.round(n * 1e6) / 1e6;
-  return { x: clean(x), y: clean(y), scale };
+  return withoutNoise(drag(perspective, o, o, p));
 }
 
 /** Conversions between an object's local coordinates and what is seen of them. */
