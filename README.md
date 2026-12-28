@@ -82,7 +82,7 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
 
 - Tools: select/move (V), rectangle (R), ellipse (E), polygon/star (G), line (L), pen (P), curve (S), text (T)
 - Pen and Curve: click points, then press Enter, double-click, or click the first point to close the shape. Pen makes sharp corners, Curve a smooth line through the points.
-- Line, Pen, Curve and dragged path points snap to the corners of other objects, also those of extruded sides and copies, so that parts drawn separately meet exactly. A blue ring shows the corner. Hold Alt to draw freely.
+- New shapes, the points of a path and the resize handles snap to the corners of other objects, also those of extruded sides and copies, so that parts drawn separately meet exactly. A blue ring shows the corner. Hold Alt to draw freely.
 - Paths stay editable: select one to drag its points, double-click the outline to add a point, double-click a point to switch between corner (diamond) and smooth (circle), and press Delete to remove the selected point. Smoothness and Closed are in the properties panel.
 - Resize and rotate handles act on the original shape; the modifiers follow
 - Select several objects: Shift + click them, draw a box around them on the empty canvas (it selects what is completely inside), press Ctrl/Cmd + A, or use Shift and Ctrl/Cmd in the Objects list. Drag one to move them all, or a corner of the box to scale them. Scaling several objects keeps their proportions and changes **Scale** in the panel, so outlines, modifiers and effects follow. Arrow keys, duplicate and delete work on all of them too. Hidden objects are not moved or scaled along.

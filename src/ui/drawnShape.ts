@@ -1,14 +1,16 @@
-import { polyline } from "../core/geometry";
+import { BBox, polyline } from "../core/geometry";
 import {
   Perspective,
+  Placement,
   Plane,
   clearOfEdge,
   distanceOf,
   offEdge,
   planePoint,
+  poseOf,
   slide,
 } from "../core/perspective";
-import { Shape } from "../core/shapes";
+import { Shape, shapeBounds } from "../core/shapes";
 import { Vec, distance, lerp, scale } from "../core/vec";
 import { Tool } from "../state/store";
 
@@ -98,6 +100,36 @@ export function draggedShape(
   };
 }
 
+/** The box that a shape was drawn in; most polygons are narrower than that. */
+const drawnBox = (shape: Shape): BBox =>
+  shape.kind === "polygon"
+    ? {
+        minX: shape.cx - shape.rx,
+        minY: shape.cy - shape.ry,
+        maxX: shape.cx + shape.rx,
+        maxY: shape.cy + shape.ry,
+      }
+    : shapeBounds(shape);
+
+/**
+ * Whether a drawn shape has a size and a corner of its box at `p` on the canvas.
+ * Beyond the horizon, for example, a shape on a floor can't follow.
+ */
+export function endsAt(
+  perspective: Perspective,
+  { shape, ...at }: Omit<Placement, "rotation"> & { shape: Shape },
+  p: Vec,
+) {
+  const { minX, minY, maxX, maxY } = drawnBox(shape);
+  const { toCanvas } = poseOf(perspective, { ...at, rotation: 0 });
+  return (
+    Math.min(maxX - minX, maxY - minY) > 1e-3 &&
+    [minX, maxX].some((x) =>
+      [minY, maxY].some((y) => distance(toCanvas({ x, y }), p) < 1e-3),
+    )
+  );
+}
+
 /** A shape that ends this much nearer than it starts is measured where it ends. */
 const MUCH_NEARER = 4;
 /** An object's origin can be this many times as far off as its nearest corner. */
@@ -106,7 +138,8 @@ const FAR_OFF = 10;
 /**
  * The same on a plane of the perspective: `b` is where the pointer is on the
  * canvas. A start within `tolerance` of where the plane is seen edge-on, like the
- * horizon for a floor, belongs to the side that it is dragged to.
+ * horizon for a floor, belongs to the side that it is dragged to. Sizes are whole
+ * units, unless it has to end exactly at `b`.
  */
 export function shapeOnPlane(
   perspective: Perspective,
@@ -116,6 +149,7 @@ export function shapeOnPlane(
   b: Vec,
   constrain: boolean,
   tolerance: number,
+  isExact = false,
 ) {
   const reach = Math.abs(offEdge(perspective, plane, b) ?? 0);
   const room = Math.max(1, reach / 500);
@@ -127,10 +161,11 @@ export function shapeOnPlane(
   // whole units at a start that is far away would be big steps for the pointer
   const last = distanceAt(end);
   if (last < 1 / MUCH_NEARER) start.scale = last;
+  const to = scale(end, 1 / start.scale);
   const { x, y, shape } = draggedShape(
     tool,
     { x: 0, y: 0 },
-    snap(scale(end, 1 / start.scale)),
+    isExact ? to : snap(to),
     constrain,
     (middle, corners) => {
       const far = distanceAt(middle);

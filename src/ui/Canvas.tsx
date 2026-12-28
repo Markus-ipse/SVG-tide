@@ -60,7 +60,7 @@ import {
 import { hasDepth, projectGeometry } from "../core/project";
 import { createId } from "../core/random";
 import { addPoint, smoothSide } from "../core/sides";
-import { Shape, resizeShape, shapeBounds } from "../core/shapes";
+import { Shape, fillsItsBox, resizeShape, shapeBounds } from "../core/shapes";
 import { MAX_SPLINE_POINTS, nearestSpan, splineSubpath } from "../core/spline";
 import { newText } from "../core/text";
 import {
@@ -94,7 +94,7 @@ import {
   depthHandles,
   placeDepthHandles,
 } from "./depthHandles";
-import { draggedShape, shapeOnPlane, snap } from "./drawnShape";
+import { draggedShape, endsAt, shapeOnPlane, snap } from "./drawnShape";
 import { focusTextField } from "./focus";
 import { toggled, toggledAll } from "./selection";
 
@@ -145,8 +145,11 @@ type Drag =
       hy: number;
       shape: Shape;
       box: BBox;
-      toLocal: Pose["toLocal"];
-      /** Edge position minus pointer at the start, so the edge doesn't jump to the pointer. */
+      pose: Pose;
+      /**
+       * Edge position minus pointer at the start, so the edge doesn't jump to the
+       * pointer; 0 along the edge.
+       */
       grab: Vec;
     }
   | {
@@ -378,8 +381,9 @@ export function Canvas() {
    * Where a point being drawn or dragged lands: on a corner of another object,
    * or on the perspective guides when they are shown. Null when nothing is near
    * enough (Shift: always follow the guides, Alt: never snap). Also shows what
-   * it landed on. `ownId` is the object that the point is part of; it doesn't
-   * land on `taken`, the points that are next to it.
+   * it landed on. The guides are the ones through `from`; without any it only
+   * lands on corners, and only on those that fit. `ownId` is the object that the
+   * point is part of.
    */
   const aim = (
     e: { shiftKey: boolean; altKey: boolean },
@@ -388,8 +392,12 @@ export function Canvas() {
     {
       align = [],
       ownId,
-      taken = [],
-    }: { align?: Vec[]; ownId?: string; taken?: Vec[] } = {},
+      fits,
+    }: {
+      align?: Vec[];
+      ownId?: string;
+      fits?: (corner: Vec) => boolean;
+    } = {},
   ): Vec | null => {
     const { doc, view } = useStore.getState();
     const tolerance = NEAR / view.zoom;
@@ -401,7 +409,7 @@ export function Canvas() {
             doc.perspective,
             point,
             tolerance,
-            taken,
+            fits,
           );
     setCorner(corner);
     const hit =
@@ -686,7 +694,7 @@ export function Canvas() {
       const name = TOOL_NAMES[store.tool]!;
       const { perspective } = store.doc;
       const plane = planeFor(store.tool, perspective, store.drawPlane);
-      const start = (store.tool === "line" && aim(e, toCanvas(e), [])) || point;
+      const start = aim(e, toCanvas(e), []) ?? point;
       store.addObject(
         {
           id,
@@ -844,8 +852,8 @@ export function Canvas() {
           const size = axis === 0 ? box.maxX - box.minX : box.maxY - box.minY;
           return size > 1e-6 ? h : 0;
         });
-      const { toLocal } = poseOf(perspective, current);
-      const start = toLocal(point);
+      const pose = poseOf(perspective, current);
+      const start = pose.toLocal(point);
       drag.current = {
         kind: "resize",
         id: current.id,
@@ -854,10 +862,10 @@ export function Canvas() {
         hy,
         shape: current.shape,
         box,
-        toLocal,
+        pose,
         grab: {
-          x: (hx < 0 ? box.minX : box.maxX) - start.x,
-          y: (hy < 0 ? box.minY : box.maxY) - start.y,
+          x: hx && (hx < 0 ? box.minX : box.maxX) - start.x,
+          y: hy && (hy < 0 ? box.minY : box.maxY) - start.y,
         },
       };
       return;
@@ -905,8 +913,8 @@ export function Canvas() {
     const point = toCanvas(e);
     const d = drag.current;
     if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
-    // shows where a line would start
-    else if (store.tool === "line" && !d) aim(e, point, []);
+    // shows where a new shape would start
+    else if (TOOL_NAMES[store.tool] && !d) aim(e, point, []);
     if (!d) return;
     if (clickAt.current) {
       const at = { x: e.clientX, y: e.clientY };
@@ -977,8 +985,25 @@ export function Canvas() {
         break;
       }
       case "resize": {
-        const raw = d.toLocal(point);
-        const local = snap({ x: raw.x + d.grab.x, y: raw.y + d.grab.y });
+        const { toLocal, toCanvas } = d.pose;
+        const held = add(toLocal(point), d.grab);
+        const corner = !fillsItsBox(d.shape)
+          ? null
+          : aim(e, toCanvas(held), [], {
+              ownId: d.id,
+              fits: (corner) => {
+                const { x, y } = toLocal(corner);
+                return (
+                  // not beyond the horizon, where the object can't follow
+                  distance(toCanvas({ x, y }), corner) < 1e-3 &&
+                  (d.hx >= 0 || x < d.box.maxX - 1) &&
+                  (d.hx <= 0 || x > d.box.minX + 1) &&
+                  (d.hy >= 0 || y < d.box.maxY - 1) &&
+                  (d.hy <= 0 || y > d.box.minY + 1)
+                );
+              },
+            });
+        const local = corner ? toLocal(corner) : snap(held);
         const box = { ...d.box };
         if (d.hx < 0) box.minX = Math.min(local.x, box.maxX - 1);
         if (d.hx > 0) box.maxX = Math.max(local.x, box.minX + 1);
@@ -1058,7 +1083,11 @@ export function Canvas() {
         const from = [d.index - 1, d.index + 1]
           .filter((i) => closed || (i >= 0 && i < n))
           .map((i) => d.pose.toCanvas(points[(i + n) % n]));
-        const aimed = aim(e, point, from, { ownId: d.id, taken: from });
+        const aimed = aim(e, point, from, {
+          ownId: d.id,
+          // the points next to it have to stay apart from it
+          fits: (corner) => from.every((p) => distance(p, corner) > 1e-6),
+        });
         const local = aimed
           ? d.pose.toLocal(aimed)
           : snap(d.pose.toLocal(point));
@@ -1089,25 +1118,38 @@ export function Canvas() {
         break;
       }
       case "create": {
-        // in perspective, Shift locks a line to the guides instead of 45° steps
         const { perspective } = store.doc;
-        const aimed =
-          d.tool === "line"
-            ? aim(e, point, [d.start], { ownId: d.id, taken: [d.start] })
-            : null;
-        const isGuided = d.tool === "line" && perspective.enabled;
-        const next =
-          aimed || isGuided
-            ? draggedShape(d.tool, d.start, aimed ?? snap(point), false)
-            : shapeOnPlane(
-                perspective,
-                d.tool,
-                d.plane,
-                d.start,
-                snap(point),
-                e.shiftKey,
-                NEAR / store.view.zoom,
-              );
+        const { tool, plane, start } = d;
+        const shapeTo = (end: Vec, isExact = false) =>
+          shapeOnPlane(
+            perspective,
+            tool,
+            plane,
+            start,
+            end,
+            e.shiftKey,
+            NEAR / store.view.zoom,
+            isExact,
+          );
+        const drawTo = () => {
+          if (tool === "line") {
+            const aimed = aim(e, point, [start], {
+              ownId: d.id,
+              fits: (corner) => distance(corner, start) > 1e-6,
+            });
+            // in perspective, Shift locks to the guides instead of 45° steps
+            return aimed || perspective.enabled
+              ? draggedShape(tool, start, aimed ?? snap(point), false)
+              : shapeTo(snap(point));
+          }
+          const corner = aim(e, point, [], {
+            ownId: d.id,
+            fits: (corner) =>
+              endsAt(perspective, { ...shapeTo(corner, true), plane }, corner),
+          });
+          return corner ? shapeTo(corner, true) : shapeTo(snap(point));
+        };
+        const next = drawTo();
         store.updateObject(d.id, (o) => void Object.assign(o, next), d.key);
         break;
       }
@@ -1127,8 +1169,7 @@ export function Canvas() {
     const made = store.doc.objects.find((o) => o.id === d.id);
     const size = made ? shapeBounds(made.shape) : null;
     // also catches short drags that snapped back to nothing at high zoom
-    const empty =
-      !size || (size.maxX - size.minX < 1 && size.maxY - size.minY < 1);
+    const empty = !size || Math.max(bboxWidth(size), bboxHeight(size)) < 1e-3;
     if (empty || distance(d.screen, { x: e.clientX, y: e.clientY }) < 4) {
       // a plain click: drop a default-sized shape centred on the cursor
       const h = d.tool === "line" ? 0 : 50;

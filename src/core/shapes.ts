@@ -226,6 +226,16 @@ export function shapeToGeometry(shape: Shape, index = 0): Geometry {
 export const shapeBounds = (shape: Shape): BBox =>
   shape.kind === "text" ? textBounds(shape) : bounds(shapeToGeometry(shape));
 
+/**
+ * Whether the outline of a shape ends exactly where its box does, also after
+ * `resizeShape`. A text has room around its letters, and a smooth curve bends
+ * another way through moved points.
+ */
+export const fillsItsBox = (shape: Shape) =>
+  shape.kind === "spline"
+    ? shape.smoothness === 0 || shape.points.every((p) => p.corner)
+    : shape.kind !== "text";
+
 /** Stretch a shape so that its bounding box `from` becomes `to`. */
 export function resizeShape(shape: Shape, from: BBox, to: BBox): Shape {
   const sx = bboxWidth(from) > 1e-9 ? bboxWidth(to) / bboxWidth(from) : 1;

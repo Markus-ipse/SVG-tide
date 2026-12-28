@@ -29,7 +29,13 @@ import {
   pathData,
   polyline,
 } from "./geometry";
-import { Shape, resizeShape, shapeBounds, shapeToGeometry } from "./shapes";
+import {
+  Shape,
+  fillsItsBox,
+  resizeShape,
+  shapeBounds,
+  shapeToGeometry,
+} from "./shapes";
 import { getModifier, MODIFIERS } from "../modifiers";
 import { FONTS, registerFont } from "./fonts";
 import { TextShape, newText, numberLabel, textGeometry } from "./text";
@@ -98,7 +104,7 @@ import {
   translation,
 } from "./vec";
 import { depthHandles, placeDepthHandles } from "../ui/depthHandles";
-import { shapeOnPlane } from "../ui/drawnShape";
+import { endsAt, shapeOnPlane } from "../ui/drawnShape";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -3921,6 +3927,101 @@ describe("corners to snap to", () => {
     expect(at({ ...wavy, shape: curve }).length).toBeLessThan(3);
   });
 
+  it("draws shapes exactly from corner to corner, on every plane", () => {
+    let seed = 5;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    for (let round = 0; round < 300; round++) {
+      const points = round % 2 === 0 ? 1 : 2;
+      const plane = (
+        points === 1 ? ["page", "floor", "side"] : ["left", "right", "floor"]
+      )[round % 3] as Plane;
+      const by = { ...persp, points, left: -300, right: 1100 } as Perspective;
+      // both on the same side of the horizon and the vanishing point
+      const [a, b] = [0, 1].map(() => ({ x: rnd(420, 790), y: rnd(260, 590) }));
+      const { shape, ...at } = shapeOnPlane(
+        by,
+        "rect",
+        plane,
+        a,
+        b,
+        false,
+        8,
+        true,
+      );
+      const pose = poseOf(by, { ...at, plane, rotation: 0 });
+      const { x, y, width, height } = shape as Extract<Shape, { kind: "rect" }>;
+      const corners = [
+        { x, y },
+        { x: x + width, y },
+        { x: x + width, y: y + height },
+        { x, y: y + height },
+      ].map(pose.toCanvas);
+      for (const end of [a, b])
+        expect(
+          Math.min(...corners.map((p) => distance(p, end))),
+          `round ${round}, ${plane}`,
+        ).toBeLessThan(1e-6);
+    }
+  });
+
+  it("only lets a shape end where it can go", () => {
+    const by = persp as Perspective;
+    const ends = (plane: Plane, a: Vec, b: Vec) => {
+      const [all, ...others] = (["rect", "ellipse", "polygon"] as const).map(
+        (tool) => {
+          const made = shapeOnPlane(by, tool, plane, a, b, false, 8, true);
+          return endsAt(by, { ...made, plane }, b);
+        },
+      );
+      expect(others).toEqual([all, all]);
+      return all;
+    };
+    const a = { x: 300, y: 500 };
+    expect(ends("floor", a, { x: 560.4, y: 350.3 })).toBe(true);
+    // past the horizon at 240, and past the line through the vanishing point
+    expect(ends("floor", a, { x: 560.4, y: 150.3 })).toBe(false);
+    expect(ends("side", a, { x: 180.4, y: 350.3 })).toBe(true);
+    expect(ends("side", a, { x: 560.4, y: 450.3 })).toBe(false);
+    // without a width or a height there is no shape
+    expect(ends("page", a, { x: 560.4, y: 150.3 })).toBe(true);
+    expect(ends("page", a, { x: 300, y: 150.3 })).toBe(false);
+    expect(ends("page", a, { x: 560.4, y: 500 })).toBe(false);
+  });
+
+  it("knows which shapes end where their box does after a resize", () => {
+    const points = [0, 90, 200, 60].map((x, i) => ({
+      x,
+      y: (i * i * 37) % 90,
+      corner: false,
+    }));
+    const curve = { kind: "spline", points, closed: true, smoothness: 1 };
+    const sharp = points.map((p) => ({ ...p, corner: true }));
+    const shapes = [
+      rect,
+      { ...rect, radius: 9 },
+      { kind: "polygon", cx: 0, cy: 0, rx: 50, ry: 50, sides: 5, inset: 0.3 },
+      { ...curve, points: sharp },
+      { ...curve, smoothness: 0 },
+      curve,
+      newText(),
+    ] as Shape[];
+    const to = { minX: 10, minY: 20, maxX: 410, maxY: 80 };
+    const miss = shapes.map((shape) => {
+      const resized = resizeShape(shape, shapeBounds(shape), to);
+      const box = bounds(shapeToGeometry(resized));
+      return Math.max(
+        ...(["minX", "minY", "maxX", "maxY"] as const).map((key) =>
+          Math.abs(box[key] - to[key]),
+        ),
+      );
+    });
+    expect(miss.map((d) => d < 1e-9)).toEqual(shapes.map(fillsItsBox));
+    expect(shapes.map(fillsItsBox).filter((is) => !is)).toHaveLength(2);
+  });
+
   it("picks the nearest one within reach", () => {
     const objects = [
       load({}),
@@ -3936,8 +4037,8 @@ describe("corners to snap to", () => {
     expect(nearest(200, 60)).toBeNull();
     expect(nearest(200, 60, 10)).toEqual({ x: 200, y: 50 });
     // a line doesn't end where it starts
-    const taken = [{ x: 200, y: 50 }];
-    expect(nearestCorner(objects, persp, { x: 201, y: 51 }, 8, taken)).toEqual({
+    const fits = (p: Vec) => p.x !== 200;
+    expect(nearestCorner(objects, persp, { x: 201, y: 51 }, 8, fits)).toEqual({
       x: 205,
       y: 50,
     });

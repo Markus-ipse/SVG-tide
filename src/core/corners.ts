@@ -121,22 +121,22 @@ export function seenCorners(o: SceneObject, perspective: Perspective): Vec[] {
 
 /**
  * The corner of a visible object closest to `p`, or null when none is within
- * `reach`. Letters are left out: there a corner is always near. So are corners
- * at one of `taken`, where a line to it would have no length.
+ * `reach`. Letters are left out: there a corner is always near. So are the ones
+ * that don't fit, like where a line to it would have no length.
  */
 export function nearestCorner(
   objects: SceneObject[],
   perspective: Perspective,
   p: Vec,
   reach: number,
-  taken: Vec[] = [],
+  fits: (corner: Vec) => boolean = () => true,
 ): Vec | null {
   let nearest: Vec | null = null;
   for (const o of objects) {
     if (!o.visible || o.shape.kind === "text") continue;
     for (const corner of seenCorners(o, perspective)) {
       const d = distance(corner, p);
-      if (d > reach || taken.some((q) => distance(corner, q) < 1e-6)) continue;
+      if (d > reach || !fits(corner)) continue;
       reach = d;
       nearest = corner;
     }
