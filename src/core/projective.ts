@@ -270,20 +270,31 @@ function clip(sub: Subpath<Lifted>): Subpath<Lifted>[] {
   return [whole];
 }
 
-/** The average weight along a piece: how much thinner its outline looks. */
-export function weightOf(piece: Piece<Lifted>): number {
+/**
+ * The average weight along a piece: how much thinner its outline looks. With one
+ * end far away that would leave nothing of an open line, so for that it is the
+ * weight halfway between its nearest and furthest point as they are seen.
+ */
+export function weightOf(piece: Piece<Lifted>, isOpen: boolean): number {
   let total = 0;
   let points = 0;
+  let nearest = Infinity;
+  let furthest = 0;
   const add = ({ w }: Lifted) => {
-    total += Math.max(MIN_WEIGHT, w);
+    const weight = Math.max(MIN_WEIGHT, w);
+    total += weight;
     points++;
+    nearest = Math.min(nearest, weight);
+    furthest = Math.max(furthest, weight);
   };
   for (const { start, segments } of piece) {
     add(start);
     for (const { to } of segments) add(to);
   }
-  return total / points;
+  return isOpen ? 2 / (1 / nearest + 1 / furthest) : total / points;
 }
+
+export const isOpen = (piece: Piece) => piece.every((s) => !s.closed);
 
 /** What is seen of a lifted piece: null when it is all beside or behind the viewer. */
 export function seePiece(piece: Piece<Lifted>, room: Room): Piece | null {
@@ -333,7 +344,7 @@ export function mapProjective(
   const room = roomFor(geometry);
   return geometry.flatMap((piece) => {
     const lifted = piece.map((s) => mapSubpath(s, (p) => lift(m, p)));
-    const strokeScale = scale / weightOf(lifted);
+    const strokeScale = scale / weightOf(lifted, isOpen(piece));
     const seen = seePiece(lifted, room);
     return seen ? [seen.map((s) => ({ ...s, strokeScale }))] : [];
   });

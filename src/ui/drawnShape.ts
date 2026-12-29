@@ -1,13 +1,20 @@
 import { BBox, polyline } from "../core/geometry";
 import {
+  DRAWN_REACH,
   Perspective,
   Placement,
   Plane,
+  areOnPlane,
   clearOfEdge,
   distanceOf,
+  nearestOn,
   offEdge,
+  ontoPlane,
+  placeOn,
+  planeIn,
   planePoint,
   poseOf,
+  reachFrom,
   slide,
 } from "../core/perspective";
 import { Shape, shapeBounds } from "../core/shapes";
@@ -136,10 +143,39 @@ const MUCH_NEARER = 4;
 const FAR_OFF = 10;
 
 /**
+ * Where something starts that is drawn from `a` to `b` on the canvas. Within
+ * `tolerance` of where the plane is seen edge-on, like the horizon for a floor,
+ * it belongs to the side that it is dragged to.
+ */
+export function startOn(
+  perspective: Perspective,
+  plane: Plane,
+  a: Vec,
+  b: Vec,
+  tolerance: number,
+): Vec {
+  const reach = Math.abs(offEdge(perspective, plane, b) ?? 0);
+  const room = Math.max(1, reach / DRAWN_REACH);
+  return clearOfEdge(perspective, plane, a, room, b, tolerance);
+}
+
+/** A point that is drawn after others, or the spot closest to it on their plane. */
+export const afterOthers = (
+  perspective: Perspective,
+  plane: Plane,
+  others: Vec[],
+  p: Vec,
+  from?: Vec,
+): Vec => {
+  if (!others.length) return p;
+  const o = { plane, ...nearestOn(perspective, plane, others) };
+  return ontoPlane(perspective, o, p, reachFrom(perspective, o), from);
+};
+
+/**
  * The same on a plane of the perspective: `b` is where the pointer is on the
- * canvas. A start within `tolerance` of where the plane is seen edge-on, like the
- * horizon for a floor, belongs to the side that it is dragged to. Sizes are whole
- * units, unless it has to end exactly at `b`.
+ * canvas. Sizes are whole units, unless it has to end exactly at `b`; a line
+ * always does.
  */
 export function shapeOnPlane(
   perspective: Perspective,
@@ -151,9 +187,13 @@ export function shapeOnPlane(
   tolerance: number,
   isExact = false,
 ) {
-  const reach = Math.abs(offEdge(perspective, plane, b) ?? 0);
-  const room = Math.max(1, reach / 500);
-  const from = clearOfEdge(perspective, plane, a, room, b, tolerance);
+  const from = startOn(perspective, plane, a, b, tolerance);
+  if (tool === "line" && planeIn(perspective, plane) !== "page") {
+    const end = afterOthers(perspective, plane, [from], b);
+    const { points, ...at } = placeOn(perspective, plane, [from, end]);
+    const shape: Shape = { kind: "path", pieces: [[polyline(points, false)]] };
+    return { ...at, shape };
+  }
   const start = { ...from, plane, scale: 1 };
   const end = planePoint(perspective, start, b);
   const distanceAt = (p: Vec) =>
@@ -188,4 +228,31 @@ export function shapeOnPlane(
   );
   const by = scale({ x, y }, start.scale);
   return { ...slide(perspective, start, by), shape };
+}
+
+/**
+ * A path through points on the canvas, with corners there or smooth. They can be
+ * on both sides of the horizon when the plane or the perspective was changed
+ * while drawing; then it stays flat on the page.
+ */
+export function drawnPath(
+  perspective: Perspective,
+  chosen: Plane,
+  points: Vec[],
+  isSmooth: boolean,
+  closed: boolean,
+): Placement & { shape: Shape } {
+  const plane = areOnPlane(perspective, chosen, points) ? chosen : "page";
+  const { points: local, ...at } = placeOn(perspective, plane, points);
+  return {
+    ...at,
+    rotation: 0,
+    plane,
+    shape: {
+      kind: "spline",
+      points: local.map((p) => ({ ...p, corner: !isSmooth })),
+      closed,
+      smoothness: 1,
+    },
+  };
 }

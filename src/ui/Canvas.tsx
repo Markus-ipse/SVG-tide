@@ -10,11 +10,13 @@ import {
 import { FilterPrimitive, FilterSpec } from "../effects";
 import { DEFAULT_STYLE, SceneObject, TEXT_STYLE } from "../core/document";
 import {
+  drawnGeometry,
   evaluateStack,
   heldAt,
   objectFilter,
   objectTransformAttr,
   piecePaint,
+  sceneOf,
   rotateAboutCenter,
 } from "../core/evaluate";
 import {
@@ -47,13 +49,16 @@ import {
   Pose,
   VanishingPoint,
   DepthLine,
+  areOnPlane,
   clearOfEdge,
   depthAt,
   furthestOffset,
   offsetTo,
+  ontoPlane,
   planeIn,
   drag as dragObject,
   planePoint,
+  pointReach,
   poseOf,
   sceneFor,
   snapToPerspective,
@@ -96,7 +101,15 @@ import {
   depthHandles,
   placeDepthHandles,
 } from "./depthHandles";
-import { draggedShape, endsAt, shapeOnPlane, snap } from "./drawnShape";
+import {
+  afterOthers,
+  draggedShape,
+  drawnPath,
+  endsAt,
+  shapeOnPlane,
+  snap,
+  startOn,
+} from "./drawnShape";
 import { focusTextField } from "./focus";
 import { toggled, toggledAll } from "./selection";
 
@@ -214,11 +227,20 @@ const nextName = (base: string) => {
   return `${base} ${used + 1}`;
 };
 
-/** What a new shape is drawn on. Lines and paths are drawn on the page, along the guides. */
-const planeFor = (tool: Tool, perspective: Perspective, chosen: Plane) =>
-  perspective.enabled && tool !== "line" && !isPointTool(tool)
-    ? planeIn(perspective, chosen)
-    : "page";
+/** What something new is drawn on. */
+const planeFor = (perspective: Perspective, chosen: Plane) =>
+  perspective.enabled ? planeIn(perspective, chosen) : "page";
+
+/** A drawn point on whole units, which on a wall or floor are those of the canvas. */
+const wholeIn = (pose: Pose, isFlat: boolean, p: Vec) =>
+  isFlat ? snap(pose.toLocal(p)) : pose.toLocal(snap(p));
+
+/** The plane that a point has to stay on. */
+interface On {
+  plane: Plane;
+  /** The closest spot on it, on the line from `from` if that is given. */
+  onto(p: Vec, from?: Vec): Vec;
+}
 
 const TOOL_NAMES: Partial<Record<Tool, string>> = {
   rect: "Rectangle",
@@ -270,10 +292,10 @@ const ObjectView = memo(function ObjectView({
   zoom: number;
   perspective: Perspective;
 }) {
-  const { x, y, rotation, plane, scale, style } = object;
+  const { shape, x, y, rotation, plane, scale, style } = object;
   const flat = useMemo(
-    () => evaluateStack(object.shape, object.modifiers),
-    [object.shape, object.modifiers],
+    () => evaluateStack(shape, object.modifiers),
+    [shape, object.modifiers],
   );
   // shapes flat on the page look the same wherever they or the vanishing
   // points are
@@ -282,9 +304,9 @@ const ObjectView = memo(function ObjectView({
   const scene = useMemo(
     () =>
       deep || isTurned || scale !== 1
-        ? sceneFor(perspective, { x, y, rotation, plane, scale })
+        ? sceneOf({ shape, x, y, rotation, plane, scale }, perspective)
         : null,
-    [deep, isTurned, x, y, rotation, plane, scale, perspective],
+    [deep, isTurned, shape, x, y, rotation, plane, scale, perspective],
   );
   const geometry = useMemo(
     () => (scene ? projectGeometry(flat, scene) : flat),
@@ -367,6 +389,7 @@ export function Canvas() {
   const view = useStore((s) => s.view);
   const viewport = useStore((s) => s.viewport);
   const tool = useStore((s) => s.tool);
+  const drawPlane = useStore((s) => s.drawPlane);
   const group = useToMove();
   const selected = useSelectedObject();
   const sidePick = useSidePick();
@@ -387,7 +410,7 @@ export function Canvas() {
    * guides, Alt: never snap). Also shows what it landed on. The guides are the
    * ones through `from`. It only lands on corners and edges where it fits, and on
    * edges only `along` the line that is given. `ownId` is the object that the
-   * point is part of.
+   * point is part of. `on` a wall or floor only its two directions are guides.
    */
   const aim = (
     e: { shiftKey: boolean; altKey: boolean },
@@ -397,14 +420,17 @@ export function Canvas() {
       align = [],
       ownId,
       along,
-      fits,
-    }: { align?: Vec[]; ownId?: string } & EdgeOptions = {},
+      fits: isFree,
+      on,
+    }: { align?: Vec[]; ownId?: string; on?: On } & EdgeOptions = {},
   ): Vec | null => {
     const { doc, view } = useStore.getState();
     const tolerance = NEAR / view.zoom;
     const { perspective } = doc;
     const others =
       e.altKey || e.shiftKey ? [] : doc.objects.filter((o) => o.id !== ownId);
+    const fits = (p: Vec) =>
+      (!on || distance(on.onto(p), p) < 1e-3) && (!isFree || isFree(p));
     const corner = nearestCorner(others, perspective, point, tolerance, fits);
     const hit =
       perspective.enabled && !e.altKey && !corner
@@ -413,8 +439,11 @@ export function Canvas() {
             align,
             tolerance,
             force: e.shiftKey,
+            plane: on?.plane,
           })
         : null;
+    // a guide goes on past the end of the plane
+    if (hit && on) hit.point = on.onto(hit.point, hit.guides[0].from);
     const landOn = (p: Vec, line?: GuideLine) =>
       landOnEdge(others, perspective, p, tolerance, { along: line, fits });
     // on along the guide to an edge, or else whichever is closest
@@ -436,9 +465,47 @@ export function Canvas() {
     setMarks(NO_MARKS);
   };
 
-  /** Aim the next Pen/Curve point: along the last one, in line with the rest. */
-  const aimPen = (e: { shiftKey: boolean; altKey: boolean }, point: Vec) =>
-    aim(e, point, pen.slice(-1), { align: pen.slice(0, -1) });
+  /**
+   * What Pen and Curve draw on, and the points so far. Close to the horizon the
+   * first one can still go to either side, which `next` decides.
+   */
+  const penTo = (next: Vec): { plane: Plane; points: Vec[] } => {
+    const { perspective } = doc;
+    const plane = planeFor(perspective, drawPlane);
+    if (pen.length === 1) {
+      const near = NEAR / view.zoom;
+      return {
+        plane,
+        points: [startOn(perspective, plane, pen[0], next, near)],
+      };
+    }
+    return {
+      plane: areOnPlane(perspective, plane, pen) ? plane : "page",
+      points: pen,
+    };
+  };
+
+  /**
+   * Aim the next Pen/Curve point: along the last one, in line with the rest. When
+   * it doesn't snap it is the spot closest to `free`.
+   */
+  const aimPen = (
+    e: { shiftKey: boolean; altKey: boolean },
+    point: Vec,
+    free: Vec,
+  ): Vec => {
+    const { perspective } = doc;
+    const { plane, points } = penTo(point);
+    const onto = (p: Vec, from?: Vec) =>
+      points.length
+        ? afterOthers(perspective, plane, points, p, from)
+        : startOn(perspective, plane, p, p, 0);
+    const aimed = aim(e, point, points.slice(-1), {
+      align: points.slice(0, -1),
+      on: { plane, onto },
+    });
+    return aimed ?? onto(free);
+  };
 
   // Track the viewport size and frame the artboard on first layout.
   useEffect(() => {
@@ -495,30 +562,15 @@ export function Canvas() {
     );
     if (clean.length < 2) return;
     closed = closed && clean.length >= 3;
-    const box = bounds([[polyline(clean, closed)]]);
-    const cx = (box.minX + box.maxX) / 2;
-    const cy = (box.minY + box.maxY) / 2;
     const store = useStore.getState();
+    const { perspective } = store.doc;
+    const plane = planeFor(perspective, store.drawPlane);
     store.addObject({
       id: createId(),
       name: nextName(smooth ? "Curve" : "Path"),
       visible: true,
-      x: cx,
-      y: cy,
-      rotation: 0,
-      plane: "page",
-      scale: 1,
       // Pen draws corners, Curve smooth points; both stay editable
-      shape: {
-        kind: "spline",
-        points: clean.map((p) => ({
-          x: p.x - cx,
-          y: p.y - cy,
-          corner: smooth === false,
-        })),
-        closed,
-        smoothness: 1,
-      },
+      ...drawnPath(perspective, plane, clean, smooth, closed),
       style: closed
         ? { ...DEFAULT_STYLE }
         : { ...DEFAULT_STYLE, fill: null, strokeWidth: 3 },
@@ -564,13 +616,16 @@ export function Canvas() {
         object.id,
     );
     if (!isOnObject) return;
-    const pose = poseOf(store.doc.perspective, object);
+    const { perspective } = store.doc;
+    const reachable = pointReach(perspective, object);
+    const pose = poseOf(perspective, object, reachable);
+    const isFlat = planeIn(perspective, object.plane) === "page";
     const local = pose.toLocal(toCanvas(e));
     const reach = 12 / store.view.zoom / pose.scaleAt(local);
     const span = nearestSpan(object.shape, local, reach);
     if (!span) return;
     store.updateObject(object.id, (o) =>
-      addPoint(o, span.index, snap(span.point)),
+      addPoint(o, span.index, wholeIn(pose, isFlat, pose.toCanvas(span.point))),
     );
     store.selectPoint(span.index + 1);
   };
@@ -667,14 +722,15 @@ export function Canvas() {
       ) {
         finishPen(pen, true);
       } else if (pen.length < MAX_SPLINE_POINTS && !again) {
-        setPen([...pen, aimPen(e, toCanvas(e)) ?? point]);
+        const at = toCanvas(e);
+        setPen([...penTo(at).points, aimPen(e, at, point)]);
       }
       return;
     }
 
     if (store.tool === "text") {
       const { perspective } = store.doc;
-      const plane = planeFor("text", perspective, store.drawPlane);
+      const plane = planeFor(perspective, store.drawPlane);
       store.addObject({
         id: createId(),
         name: nextName("Text"),
@@ -698,7 +754,7 @@ export function Canvas() {
       const key = nextKey();
       const name = TOOL_NAMES[store.tool]!;
       const { perspective } = store.doc;
-      const plane = planeFor(store.tool, perspective, store.drawPlane);
+      const plane = planeFor(perspective, store.drawPlane);
       const start = aim(e, toCanvas(e), []) ?? point;
       store.addObject(
         {
@@ -798,7 +854,7 @@ export function Canvas() {
         id: current.id,
         index,
         key: nextKey(),
-        pose: poseOf(perspective, current),
+        pose: poseOf(perspective, current, pointReach(perspective, current)),
       };
       return;
     }
@@ -917,7 +973,7 @@ export function Canvas() {
     const store = useStore.getState();
     const point = toCanvas(e);
     const d = drag.current;
-    if (isPointTool(store.tool)) setCursor(aimPen(e, point) ?? point);
+    if (isPointTool(store.tool)) setCursor(aimPen(e, point, point));
     // shows where a new shape would start
     else if (TOOL_NAMES[store.tool] && !d) aim(e, point, []);
     if (!d) return;
@@ -1122,14 +1178,27 @@ export function Canvas() {
         const from = [d.index - 1, d.index + 1]
           .filter((i) => closed || (i >= 0 && i < n))
           .map((i) => d.pose.toCanvas(points[(i + n) % n]));
+        const { perspective } = store.doc;
+        const plane = planeIn(perspective, object.plane);
         const aimed = aim(e, point, from, {
           ownId: d.id,
           // the points next to it have to stay apart from it
           fits: (corner) => from.every((p) => distance(p, corner) > 1e-6),
+          on: {
+            plane,
+            onto: (p, from) =>
+              ontoPlane(
+                perspective,
+                object,
+                p,
+                pointReach(perspective, object),
+                from,
+              ),
+          },
         });
         const local = aimed
           ? d.pose.toLocal(aimed)
-          : snap(d.pose.toLocal(point));
+          : wholeIn(d.pose, plane === "page", point);
         store.updateObject(
           d.id,
           (o) => {
@@ -1172,14 +1241,20 @@ export function Canvas() {
           );
         const drawTo = () => {
           if (tool === "line") {
-            const aimed = aim(e, point, [start], {
+            const near = NEAR / store.view.zoom;
+            const from = startOn(perspective, plane, start, point, near);
+            const onto = (p: Vec, along?: Vec) =>
+              afterOthers(perspective, plane, [from], p, along);
+            const aimed = aim(e, point, [from], {
               ownId: d.id,
-              fits: (corner) => distance(corner, start) > 1e-6,
+              fits: (corner) => distance(corner, from) > 1e-6,
+              on: { plane, onto },
             });
+            const end = aimed ?? snap(point);
             // in perspective, Shift locks to the guides instead of 45° steps
-            return aimed || perspective.enabled
-              ? draggedShape(tool, start, aimed ?? snap(point), false)
-              : shapeTo(snap(point));
+            return plane === "page" && (aimed || perspective.enabled)
+              ? draggedShape(tool, start, end, false)
+              : shapeTo(end);
           }
           const corner = aim(e, point, [], {
             ownId: d.id,
@@ -1233,7 +1308,16 @@ export function Canvas() {
         ? "default"
         : "crosshair";
   const px = 1 / view.zoom;
-  const penPreview = pen.length && cursor ? [...pen, cursor] : pen;
+  const drawing = pen.length ? penTo(cursor ?? pen[0]) : null;
+  const preview =
+    drawing &&
+    drawnPath(
+      doc.perspective,
+      drawing.plane,
+      cursor ? [...drawing.points, cursor] : drawing.points,
+      tool === "curve",
+      false,
+    );
 
   return (
     <svg
@@ -1329,24 +1413,19 @@ export function Canvas() {
         />
       )}
 
-      {penPreview.length > 0 && (
+      {preview && (
         <g pointerEvents="none">
           <path
-            d={pathData([
-              tool === "curve"
-                ? splineSubpath({
-                    kind: "spline",
-                    points: penPreview.map((p) => ({ ...p, corner: false })),
-                    closed: false,
-                    smoothness: 1,
-                  })
-                : polyline(penPreview, false),
-            ])}
+            data-testid="pen-preview"
+            transform={objectTransformAttr(preview)}
+            d={drawnGeometry({ ...preview, modifiers: [] }, doc.perspective)
+              .map(pathData)
+              .join("")}
             fill="none"
             stroke={ACCENT}
             strokeWidth={1.5 * px}
           />
-          {pen.map((p, i) => (
+          {drawing?.points.map((p, i) => (
             <circle
               key={i}
               cx={p.x}

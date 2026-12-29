@@ -8,10 +8,32 @@ import {
   goesDeep,
 } from "./document";
 import { buildFilter, filterMarkup, FilterSpec } from "../effects/filter";
-import { Geometry, Piece, bboxCenter, bounds, pathData } from "./geometry";
-import { Perspective, planeIn, poseOf, sceneFor, slide } from "./perspective";
+import {
+  Geometry,
+  Piece,
+  bboxCenter,
+  bounds,
+  mapSubpath,
+  pathData,
+  polyline,
+} from "./geometry";
+import {
+  Perspective,
+  planeIn,
+  poseOf,
+  sceneFor,
+  slide,
+  Placement,
+  Scene,
+} from "./perspective";
 import { projectGeometry } from "./project";
-import { MIN_WEIGHT, invertProjective, lift } from "./projective";
+import {
+  MIN_WEIGHT,
+  invertProjective,
+  isOpen,
+  lift,
+  weightOf,
+} from "./projective";
 import { remember } from "./remember";
 import { Shape, shapeBounds, shapeToGeometry } from "./shapes";
 import { isNumbered } from "./text";
@@ -77,12 +99,37 @@ export const stackOf = remember((shape: Shape) =>
   remember((modifiers: ModifierInstance[]) => evaluateStack(shape, modifiers)),
 );
 
+/** The first line of a drawing without closed shapes, or null for the rest. */
+function firstLine(shape: Shape): Piece | null {
+  if (shape.kind === "spline")
+    return shape.closed ? null : [polyline(shape.points, false)];
+  if (shape.kind !== "path" || !shape.pieces.every(isOpen)) return null;
+  return shape.pieces.find((piece) => piece.length > 0) ?? null;
+}
+
+/**
+ * The scene that an object is drawn in. An open line is nothing but outline, so
+ * on a wall or floor that is as thick as on the page, however far or near its
+ * ends are. Copies of it that are further away are thinner.
+ */
+export function sceneOf(
+  o: Pick<SceneObject, "shape" | keyof Placement>,
+  perspective: Perspective,
+): Scene {
+  const scene = sceneFor(perspective, o);
+  const { view } = scene;
+  const line = view && firstLine(o.shape);
+  if (!line) return scene;
+  const seen = line.map((sub) => mapSubpath(sub, (p) => lift(view.flat, p)));
+  return { ...scene, scale: scene.scale * weightOf(seen, true) };
+}
+
 /** The evaluated stack as the viewer sees it, in the object's local space. */
-export const drawnGeometry = (o: SceneObject, perspective: Perspective) =>
-  projectGeometry(
-    evaluateStack(o.shape, o.modifiers),
-    sceneFor(perspective, o),
-  );
+export const drawnGeometry = (
+  o: Pick<SceneObject, "shape" | "modifiers" | keyof Placement>,
+  perspective: Perspective,
+) =>
+  projectGeometry(evaluateStack(o.shape, o.modifiers), sceneOf(o, perspective));
 
 /**
  * How one piece is painted when it differs from the rest of the object: a
@@ -205,7 +252,9 @@ export function objectFilter(
   );
 }
 
-export function objectTransformAttr(o: SceneObject): string | undefined {
+export function objectTransformAttr(
+  o: Pick<Placement, "x" | "y" | "rotation">,
+): string | undefined {
   const parts: string[] = [];
   if (o.x !== 0 || o.y !== 0)
     parts.push(`translate(${round(o.x)} ${round(o.y)})`);

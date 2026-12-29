@@ -22,6 +22,7 @@ import {
   roomFor,
   seePiece,
   seenAt,
+  isOpen,
   weightOf,
 } from "./projective";
 import { remember } from "./remember";
@@ -812,6 +813,7 @@ export function projectGeometry(
    */
   const draw = (
     near: number,
+    isLine: boolean,
     build: <P extends Vec>(to: (depth: number) => (p: Vec) => P) => Piece<P>,
   ): Piece | null => {
     let seen: Piece | null;
@@ -820,7 +822,12 @@ export function projectGeometry(
       const to = (depth: number) => (p: Vec) => liftTo(view, p, depth);
       seen = seePiece(build(to), room);
       // the outlines of the sides are as thick as the one of the front
-      strokeScale = scale / weightOf(build(() => to(near)));
+      strokeScale =
+        scale /
+        weightOf(
+          build(() => to(near)),
+          isLine,
+        );
     } else {
       seen = build(
         (depth) => (p) => lerp(vanishing, p, depthScale(depth, viewer)),
@@ -900,7 +907,7 @@ export function projectGeometry(
             ...(fill && { fill }),
             ...(sideOf && { key: String(sideOf(edge)), hidden }),
           };
-          const drawn = draw(from - viewer, (at) =>
+          const drawn = draw(from - viewer, isOpen(piece), (at) =>
             wallPiece(wall, at(from - viewer), at(to - viewer), side),
           );
           if (!drawn) continue;
@@ -940,7 +947,7 @@ export function projectGeometry(
       return [front];
     };
     // the sides on an open line have its outline already, without the holes
-    const isBacking = solid && hasHoles && piece.every((s) => !s.closed);
+    const isBacking = solid && hasHoles && isOpen(piece);
     for (const at of flats()) {
       // seen exactly edge-on
       if (at === 0) continue;
@@ -951,7 +958,7 @@ export function projectGeometry(
         look && (look.fill || sideOf)
           ? { amount: 0, light: 0, ...look, ...(sideOf && { key: BACK }) }
           : undefined;
-      const flat = draw(at - viewer, (place) =>
+      const flat = draw(at - viewer, isOpen(piece), (place) =>
         piece.map((s) => ({
           ...mapSubpath(s, place(at - viewer)),
           depth: undefined,

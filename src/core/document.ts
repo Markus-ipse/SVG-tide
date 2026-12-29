@@ -27,12 +27,15 @@ import {
   isOnPlane,
   offEdge,
   planeIn,
+  pointReach,
   poseOf,
+  MAX_COORDINATE,
 } from "./perspective";
 import {
   AS_IS,
   composeProjective,
   invertProjective,
+  Projective,
   mapProjective,
 } from "./projective";
 import { createId } from "./random";
@@ -113,7 +116,12 @@ export const emptyDoc = (): Doc => ({
 /** Most drawn points (paths and curves) a loaded document may hold in total. */
 export const MAX_DOC_POINTS = 500000;
 
-const finite = (v: unknown, fallback: number, min = -1e6, max = 1e6) =>
+const finite = (
+  v: unknown,
+  fallback: number,
+  min = -MAX_COORDINATE,
+  max = MAX_COORDINATE,
+) =>
   typeof v === "number" && Number.isFinite(v)
     ? Math.min(max, Math.max(min, v))
     : fallback;
@@ -396,9 +404,24 @@ export function fitsOn(
       : shape.kind === "path"
         ? cornersOf(shape.pieces)
         : [];
+  const there = { ...o, plane };
+  // applied curves lose their shape further off than `isOnPlane` goes by itself
+  const isCurved =
+    shape.kind === "path" &&
+    shape.pieces.some((piece) =>
+      piece.some(({ segments }) => segments.some((s) => s.type === "C")),
+    );
+  const reach = isCurved ? undefined : pointReach(perspective, there);
+  const { toLocal } = poseOf(perspective, there, reach);
   return (
     spots.length > 0 &&
-    spots.every((p) => isOnPlane(perspective, { ...o, plane }, toCanvas(p)))
+    spots.every((spot) => {
+      const p = toCanvas(spot);
+      if (!isOnPlane(perspective, there, p, reach)) return false;
+      // or it would have moved when it is loaded again
+      const { x, y } = toLocal(p);
+      return Math.max(Math.abs(x), Math.abs(y)) <= MAX_COORDINATE;
+    })
   );
 }
 
@@ -437,7 +460,9 @@ export function moveToPlane(
       Object.assign(o, clearOfEdge(perspective, plane, o));
     return;
   }
-  const to = poseOf(perspective, o);
+  const isFlat = planeIn(perspective, plane) === "page";
+  const reach = isFlat ? 1 : pointReach(perspective, o);
+  const to = poseOf(perspective, o, reach);
   if (shape.kind === "spline") {
     for (const p of shape.points)
       Object.assign(p, to.toLocal(from.toCanvas(p)));
@@ -446,10 +471,12 @@ export function moveToPlane(
     const pieces = shapeToGeometry(shape);
     const seen = from.scene.view?.flat ?? AS_IS;
     const back = invertProjective(to.scene.view?.flat ?? AS_IS);
-    shape.pieces = mapProjective(pieces, composeProjective(back, seen), 1).map(
-      (piece) =>
-        // thickness follows from where it is
-        piece.map((s) => ({ ...s, strokeScale: undefined })),
+    // the same map, but with little weight what is far away would be cut off
+    const heavier: Projective = [reach, 0, 0, 0, reach, 0, 0, 0, reach];
+    const map = composeProjective(heavier, back, seen);
+    shape.pieces = mapProjective(pieces, map, 1).map((piece) =>
+      // thickness follows from where it is
+      piece.map((s) => ({ ...s, strokeScale: undefined })),
     );
   }
 }

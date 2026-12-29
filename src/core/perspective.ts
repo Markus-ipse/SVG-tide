@@ -159,6 +159,7 @@ export interface Scene {
   distance: number;
   /** The object's rotation in radians, to turn local directions into upright ones. */
   rotation: number;
+  /** How thick outlines are where the weight is 1: the object's scale, see `sceneOf`. */
   scale: number;
   /** How the object's plane is seen. Null when it is seen as it is. */
   view: View | null;
@@ -345,25 +346,28 @@ export function sceneFor(perspective: Perspective, o: Placement): Scene {
 
 /** How far towards the end of a plane something can be placed. */
 const FURTHEST = 0.98;
+/** The same as how many times as far off as the object that is. */
+const REACH = 1 / (1 - FURTHEST);
 
 /**
  * The place on the object's plane that is seen at `p`, measured from the
  * object's origin at the size things have there. Spots past the end of a wall
- * or floor give a place far off on it.
+ * or floor give a place far off on it, `reach` times as far as the origin.
  */
 export function planePoint(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y">,
   p: Vec,
+  reach = REACH,
 ): Vec {
   const plane = planeAt(perspective, o);
   const seen = sub(p, o);
   if (!plane) return seen;
   const { back } = plane;
-  if (lift(back, seen).w < 1 - FURTHEST) {
+  if (lift(back, seen).w < 1 / reach) {
     // walls end to the side, floors at the horizon
-    if (plane.kind === "floor") seen.y = -FURTHEST / back[7];
-    else seen.x = -FURTHEST / back[6];
+    if (plane.kind === "floor") seen.y = (1 / reach - 1) / back[7];
+    else seen.x = (1 / reach - 1) / back[6];
   }
   const { x, y, w } = lift(back, seen);
   return { x: x / w, y: y / w };
@@ -383,18 +387,55 @@ export const distanceOf = (
 };
 
 /**
+ * Tells how near what is seen at a spot is, on the plane through `o`: 1 at the
+ * object's origin and 2 at half that distance. It is 0 where the plane ends, and
+ * less beyond that.
+ */
+function nearnessOn(
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y">,
+): (p: Vec) => number {
+  const plane = planeAt(perspective, o);
+  return (p) => (plane ? lift(plane.back, sub(p, o)).w : 1);
+}
+
+/**
  * Whether what is seen at `p` can be drawn on the plane through `o`: not beyond
- * its end, nor where it is cut off, almost beside the viewer.
+ * its end, or more than `reach` times as far off, nor where it is cut off, almost
+ * beside the viewer.
  */
 export function isOnPlane(
   perspective: Perspective,
   o: Pick<Placement, "plane" | "x" | "y">,
   p: Vec,
+  reach = 1 / MIN_WEIGHT,
 ): boolean {
+  const near = nearnessOn(perspective, o)(p);
+  return near * reach > 1 - 1e-6 && near < 1 / MIN_WEIGHT;
+}
+
+/**
+ * The spot closest to `p` that is still on the plane through `o`, at most
+ * `reach` times as far off: just below the horizon for a floor. With `from`, a
+ * spot on the plane, it stays on the line from there to `p`.
+ */
+export function ontoPlane(
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y">,
+  p: Vec,
+  reach = REACH,
+  from?: Vec,
+): Vec {
   const plane = planeAt(perspective, o);
-  if (!plane) return true;
-  const { w } = lift(plane.back, sub(p, o));
-  return w > MIN_WEIGHT && w < 1 / MIN_WEIGHT;
+  if (!plane) return p;
+  const nearness = nearnessOn(perspective, o);
+  const short = 1 / reach - nearness(p);
+  if (short <= 0) return p;
+  const spare = from ? nearness(from) - 1 / reach : 0;
+  if (from && spare > 1e-9) return lerp(from, p, spare / (spare + short));
+  // straight away from where the plane ends
+  const { 6: x, 7: y } = plane.back;
+  return add(p, scale({ x, y }, short / (x * x + y * y)));
 }
 
 /**
@@ -453,10 +494,7 @@ export function canMoveTo(
   o: Pick<Placement, "plane" | "x" | "y" | "scale">,
   p: Vec,
 ): boolean {
-  const plane = planeAt(perspective, o);
-  return (
-    !plane || isMovedFreely(perspective, o) || lift(plane.back, sub(p, o)).w > 0
-  );
+  return isMovedFreely(perspective, o) || nearnessOn(perspective, o)(p) > 0;
 }
 
 /** How long a small step in each of a plane's directions is seen, per unit. */
@@ -492,24 +530,40 @@ export function nudge(
 }
 
 /**
- * How far `p` is from where the plane is seen edge-on: below the horizon for a
- * floor, to the right of the vanishing point for a side wall. Null for a plane
- * that is the same everywhere.
+ * Where a plane ends as it is seen: a floor at the horizon, and a wall at the
+ * line straight up and down through its vanishing point. The page has no end.
+ */
+function endOf(perspective: Perspective, plane: Plane) {
+  const kind = planeIn(perspective, plane);
+  if (kind === "page") return null;
+  const axis = roomAxis(kind) ?? "x";
+  const isWall = kind === "left" || kind === "right";
+  return {
+    axis,
+    at: perspective[isWall ? kind : axis],
+    /** The side to be on, when either would do: walls are between the points. */
+    side: kind === "right" ? -1 : 1,
+  };
+}
+
+/**
+ * How far `p` is from where the plane ends: below the horizon for a floor, to the
+ * right of the vanishing point for a wall. Null for the page.
  */
 export function offEdge(
   perspective: Perspective,
   plane: Plane,
   p: Vec,
 ): number | null {
-  const axis = roomAxis(planeIn(perspective, plane));
-  return axis && p[axis] - perspective[axis];
+  const end = endOf(perspective, plane);
+  return end && p[end.axis] - end.at;
 }
 
 /**
  * Where to start something when the pointer is at `p`. At the horizon a floor
  * is seen edge-on, so there it starts at least `room` further down, or up when
  * it is on the ceiling. Within `tolerance` of the horizon `towards` decides
- * which of them it is. The same goes for a side wall right above or below the
+ * which of them it is. The same goes for a wall right above or below its
  * vanishing point.
  */
 export function clearOfEdge(
@@ -521,12 +575,13 @@ export function clearOfEdge(
   tolerance = 0,
 ): Vec {
   const { x, y } = p;
-  const axis = roomAxis(planeIn(perspective, plane));
-  if (!axis) return { x, y };
-  const edge = perspective[axis];
+  const end = endOf(perspective, plane);
+  if (!end) return { x, y };
+  const { axis, at: edge } = end;
   const off = p[axis] - edge;
   const side =
-    Math.sign(Math.abs(off) > tolerance ? off : towards[axis] - edge) || 1;
+    Math.sign(Math.abs(off) > tolerance ? off : towards[axis] - edge) ||
+    end.side;
   return { x, y, [axis]: edge + side * Math.max(room, side * off) };
 }
 
@@ -556,6 +611,82 @@ export function drag(
   return isFree
     ? { x: o.x + by.x, y: o.y + by.y, scale: o.scale }
     : slide(perspective, o, by);
+}
+
+/** How many times as far off as its nearest point a drawing can reach. */
+export const DRAWN_REACH = 500;
+/** The furthest from its object's origin that a point can be and still be saved. */
+export const MAX_COORDINATE = 1e6;
+
+/** The one of some points on the canvas that is nearest on a plane. */
+export function nearestOn(
+  perspective: Perspective,
+  plane: Plane,
+  points: Vec[],
+): Vec {
+  const o = { plane, ...points[0] };
+  const near = points.map(nearnessOn(perspective, o));
+  return points[near.indexOf(Math.max(...near))];
+}
+
+/**
+ * How many times as far off as `o` something can be drawn on its plane: for a
+ * floor that is one unit below the horizon.
+ */
+export function reachFrom(
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y">,
+): number {
+  const { 6: x = 0, 7: y = 0 } = planeAt(perspective, o)?.back ?? [];
+  return Math.min(DRAWN_REACH, Math.max(1, 1 / Math.hypot(x, y)));
+}
+
+/** The same for the points of a path that is there already. */
+export const pointReach = (
+  perspective: Perspective,
+  o: Pick<Placement, "plane" | "x" | "y">,
+) => Math.max(REACH, reachFrom(perspective, o));
+
+/** Whether points on the canvas can all be on one floor, ceiling or wall. */
+export function areOnPlane(
+  perspective: Perspective,
+  plane: Plane,
+  points: Vec[],
+): boolean {
+  if (!points.length) return true;
+  const o = { plane, ...nearestOn(perspective, plane, points) };
+  const nearness = nearnessOn(perspective, o);
+  return points.every((p) => nearness(p) > 1e-6);
+}
+
+/**
+ * Puts what is drawn point by point on the canvas on a plane, and gives its
+ * points in the object's own coordinates. Its origin is in the middle of what is
+ * seen, where its sizes are those of the page: just like something that was drawn
+ * on the page and moved to the plane later.
+ */
+export function placeOn(
+  perspective: Perspective,
+  plane: Plane,
+  points: Vec[],
+): Pick<Placement, "x" | "y" | "scale"> & { points: Vec[] } {
+  const [xs, ys] = [points.map(({ x }) => x), points.map(({ y }) => y)];
+  const middle = {
+    x: (Math.min(...xs) + Math.max(...xs)) / 2,
+    y: (Math.min(...ys) + Math.max(...ys)) / 2,
+  };
+  const at = planeAt(perspective, { plane, ...middle });
+  const places = points.map((p) => {
+    const { x, y, w } = lift(at?.back ?? AS_IS, sub(p, middle));
+    return { x: x / w, y: y / w };
+  });
+  const extent = Math.max(...places.map(({ x, y }) => Math.hypot(x, y)));
+  const size = Math.max(1, extent / MAX_COORDINATE);
+  return {
+    ...middle,
+    scale: size,
+    points: places.map((p) => scale(p, 1 / size)),
+  };
 }
 
 /** 200 and not 200.00000000000003 */
@@ -689,7 +820,11 @@ export interface Pose {
   depthLine(p: Vec): DepthLine;
 }
 
-export function poseOf(perspective: Perspective, o: Placement): Pose {
+export function poseOf(
+  perspective: Perspective,
+  o: Placement,
+  reach = REACH,
+): Pose {
   const scene = sceneFor(perspective, o);
   const { view } = scene;
   const matrix = compose(translation(o.x, o.y), rotation(scene.rotation));
@@ -708,7 +843,7 @@ export function poseOf(perspective: Perspective, o: Placement): Pose {
     scene,
     toDrawn,
     toCanvas: (p) => applyMat(matrix, toDrawn(p)),
-    toLocal: (p) => applyMat(fromUpright, planePoint(perspective, o, p)),
+    toLocal: (p) => applyMat(fromUpright, planePoint(perspective, o, p, reach)),
     scaleAt: (p) => o.scale / weight(p),
     depthLine: (p) => {
       const at = toDrawn(p);
@@ -746,12 +881,24 @@ export interface GuideLine {
   dir: Vec;
 }
 
-/** The lines through `p` that edges in this perspective can follow. */
-function guidesThrough(perspective: Perspective, from: Vec): GuideLine[] {
-  const guides = [{ from, dir: { x: 0, y: 1 } }];
+/**
+ * The lines through a point that edges in this perspective can follow: all of
+ * them on the page, and otherwise the two directions of the plane.
+ */
+function guidesThrough(
+  perspective: Perspective,
+  from: Vec,
+  on: Plane,
+): GuideLine[] {
+  const plane = planeIn(perspective, on);
+  const guides: GuideLine[] = [];
   // first, so that it wins from an exact diagonal
-  if (perspective.points === 1) guides.unshift({ from, dir: { x: 1, y: 0 } });
+  if (perspective.points === 1 && plane !== "side")
+    guides.push({ from, dir: { x: 1, y: 0 } });
+  if (plane !== "floor") guides.push({ from, dir: { x: 0, y: 1 } });
   for (const point of vanishingPoints(perspective)) {
+    const isOther = point.id === (plane === "left" ? "right" : "left");
+    if (isOther && (plane === "left" || plane === "right")) continue;
     const length = distance(from, point);
     if (length > 1e-6)
       guides.push({ from, dir: scale(sub(point, from), 1 / length) });
@@ -771,6 +918,8 @@ export interface SnapOptions {
   tolerance: number;
   /** Always follow the nearest guide, however far off the pointer is. */
   force?: boolean;
+  /** What is drawn on: a wall or floor has only two directions. */
+  plane?: Plane;
 }
 
 /**
@@ -782,9 +931,9 @@ export interface SnapOptions {
 export function snapToPerspective(
   perspective: Perspective,
   p: Vec,
-  { from, align = [], tolerance, force = false }: SnapOptions,
+  { from, align = [], tolerance, force = false, plane = "page" }: SnapOptions,
 ): { point: Vec; guides: GuideLine[] } | null {
-  const lines = from.flatMap((a) => guidesThrough(perspective, a));
+  const lines = from.flatMap((a) => guidesThrough(perspective, a, plane));
   let best: GuideLine | null = null;
   let bestOffset = Infinity;
   for (const line of lines) {
@@ -813,7 +962,7 @@ export function snapToPerspective(
   let nearest = tolerance;
   for (const line of [
     ...lines,
-    ...align.flatMap((q) => guidesThrough(perspective, q)),
+    ...align.flatMap((q) => guidesThrough(perspective, q, plane)),
   ]) {
     // lines through the same point only cross there; near-parallel ones
     // cross somewhere the user isn't aiming at

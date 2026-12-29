@@ -27,27 +27,29 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 
 - **Depth**: select any shape, text included, and pull its blue handle towards the vanishing point. This adds an Extrude modifier, so the shape stays editable, and its visible sides update when you move the shape or the vanishing point.
 - **Rows into the page**: an Array gets a square blue handle on its second copy. Pull it towards the vanishing point, or set **Offset depth** in the panel, to space the copies in depth. Combine it with Offset Y for stairs, or stack a second Array for a grid. Boxes meet exactly when Offset depth equals their Extrude depth.
-- **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point, and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely. They also snap to corners of other objects, see [Editor](#editor).
+- **Snapping**: Line, Pen, Curve and dragged path points snap to horizontal, vertical and the vanishing point (on a floor or wall only to its own directions), and to the spot that lines up with the other points of the path. Hold Shift to always follow the nearest guide, Alt to draw freely. They also snap to corners of other objects, see [Editor](#editor).
 - **Single sides**: press **Pick on canvas** under Extrude and click a side of the shape, or Shift-click several. Then turn off **Show** (or press Delete) to take it away, like the side of a platform that is open towards the tracks, or give it its own **Side fill**. With "Open front" the end wall can be picked too. The sides stay the same ones when you edit the shape or add other modifiers, and copies from an Array change along. Escape or **Done** ends it.
 - **View distance** (in the panel when nothing is selected) sets how fast things shrink with depth.
 
 ### Floors and ceilings
 
-Choose **Floor/ceiling** next to **Draw on** in the top bar, with one or two vanishing points. New rectangles, ellipses, polygons and texts then lie down: on a floor when you start below the horizon, on a ceiling when you start above it.
+Choose **Floor/ceiling** next to **Draw on** in the top bar, with one or two vanishing points. Everything new then lies down: on a floor when you start below the horizon, on a ceiling when you start above it.
+
+- **Lines and paths**: Line, Pen and Curve draw on the floor as well, and snap to its own two directions. They stop just below the horizon. A line looks as thick as on the page, also when it goes far away.
 
 - **Height**: the blue handle of a shape on the floor goes straight up, and on a ceiling straight down. The result can be taller than the horizon, like a pillar. "Open front" leaves out the side that faces you: the top of a box you look down into, or the bottom of one that is above eye level.
 - **Moving** a shape slides it over the floor. It gets smaller towards the horizon and never crosses it. You can grab a tall shape anywhere.
 - **Stacks and stairs**: Offset depth in an Array goes up from the floor. Combine it with Offset Y for stairs.
-- **Floor plans**: draw an outline with Pen, Curve or Line below the horizon and pull the handle that points straight up. Open lines become walls that stand on the drawing. A closed outline becomes a solid block; turn on "Open front" to look down into the room. The drawing itself keeps its looks, except that smooth curves change slightly, most of all close to the horizon.
+- **Floor plans**: draw an outline with Pen, Curve or Line on the floor and pull its handle up. Open lines become walls that stand on the drawing. A closed outline becomes a solid block; turn on "Open front" to look down into the room. It also works for a drawing with **Draw on: Front** below the horizon, which has a handle for each way. The drawing itself then keeps its looks, except that smooth curves change slightly, most of all close to the horizon.
 - **Drawn on** in the panel moves a shape to a floor or ceiling, or away from it, later. What it is on depends on where it is: drag the horizon past a floor and it becomes a ceiling.
 
 ### Side walls
 
-Choose **Side wall** next to **Draw on**, with one vanishing point. New rectangles, ellipses, polygons and texts then stand along the view, like windows and signs in a corridor or on a street: on the left wall when you start to the left of the vanishing point, on the right wall when you start to the right of it.
+Choose **Side wall** next to **Draw on**, with one vanishing point. New shapes, lines, paths and texts then stand along the view, like windows and signs in a corridor or on a street: on the left wall when you start to the left of the vanishing point, on the right wall when you start to the right of it.
 
 - **Depth**: the blue handle goes straight out from the wall, into the room. Use it for shelves, pillars and steps.
 - **Moving** a shape slides it along its wall. It gets smaller towards the vanishing point and never crosses over to the other wall. **Drawn on** in the panel moves it to a wall, or away from it, later.
-- **Drawings**: draw an outline with Pen, Curve or Line on one side of the vanishing point and pull the handle that points straight to the side.
+- **Drawings**: Line, Pen and Curve snap to vertical and the vanishing point here, and stay on their side of it. A drawing made with **Draw on: Front** on one side of the vanishing point can be pulled out from a wall later, with the handle that points straight to the side.
 
 With two vanishing points there are two kinds of wall to draw on, see below.
 
@@ -55,10 +57,10 @@ With two vanishing points there are two kinds of wall to draw on, see below.
 
 Choose **2 points** in the top bar to look at a corner instead of a front. Both points sit on one horizon. Drag them closer together for a stronger perspective, further apart for a calmer one. Keep your drawing between them.
 
-- **Draw on** decides where new rectangles, ellipses, polygons and texts go: on a wall that runs to the left or the right point, on the floor or ceiling, or flat on the page. **Drawn on** in the panel changes it later.
+- **Draw on** decides where everything new goes: on a wall that runs to the left or the right point, on the floor or ceiling, or flat on the page. **Drawn on** in the panel changes it later.
 - **Depth** goes to the other point. A shape that is flat on the page has one blue handle towards each point; the one you pull decides which side the shape becomes. On a floor or ceiling depth is height.
 - **Moving** a shape slides it along its wall or floor, so it gets smaller further away. **Scale** in the panel shows how much.
-- **Lines and paths** are drawn on the page and snap to vertical and both points. A path keeps its looks when you give it depth; a smooth curve changes slightly.
+- **Lines and paths** snap to the two directions of what they are drawn on. With **Flat** they are drawn on the page and snap to vertical and both points. Such a path keeps its looks when you give it depth; a smooth curve changes slightly.
 
 ### Several objects in perspective
 

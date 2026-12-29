@@ -68,6 +68,8 @@ import {
   moveTo,
   nudge,
   offEdge,
+  ontoPlane,
+  pointReach,
   planeIn,
   planesIn,
   poseOf,
@@ -111,7 +113,13 @@ import {
   translation,
 } from "./vec";
 import { depthHandles, placeDepthHandles } from "../ui/depthHandles";
-import { endsAt, shapeOnPlane } from "../ui/drawnShape";
+import {
+  afterOthers,
+  drawnPath,
+  endsAt,
+  shapeOnPlane,
+  startOn,
+} from "../ui/drawnShape";
 
 beforeAll(() => {
   // the app fetches the bundled fonts; tests read the same files from disk
@@ -1880,22 +1888,80 @@ describe("walls, floors and ceilings", () => {
       for (const side of ["minX", "minY", "maxX", "maxY"] as const)
         expect(Math.abs(back[side] - before[side])).toBeLessThan(0.1);
     }
-    // one that reaches too close to the end of the wall to be drawn there turns
-    // whole, instead of losing a corner
-    const wide = load({
-      plane: "page",
-      shape: {
-        kind: "path",
-        pieces: [
-          [
-            polyline(
-              [-100, 680, 0].map((x) => ({ x, y: x / -5 })),
-              true,
-            ),
+    const reaching = (to: number) =>
+      load({
+        plane: "page",
+        shape: {
+          kind: "path",
+          pieces: [
+            [
+              polyline(
+                [-100, to, 0].map((x) => ({ x, y: x / -5 })),
+                true,
+              ),
+            ],
           ],
-        ],
+        },
+      }).objects[0];
+    // also when it almost reaches the end of the wall
+    const start = reaching(0);
+    const end = two.right - start.x;
+    const long = reaching(end - 2);
+    const seen = onCanvas(long)[0][0].segments;
+    moveToPlane(long, "right", two);
+    onCanvas(long)[0][0].segments.forEach((seg, i) =>
+      expect(distance(seg.to, seen[i].to)).toBeLessThan(0.01),
+    );
+    // what is cut off beside the viewer stays that way on the page
+    const past = load(
+      {
+        x: 300,
+        y: 260,
+        plane: "floor",
+        shape: {
+          kind: "path",
+          pieces: [
+            [
+              polyline(
+                [
+                  { x: 0, y: 0 },
+                  { x: 9, y: 795 },
+                ],
+                false,
+              ),
+            ],
+          ],
+        },
       },
-    }).objects[0];
+      one,
+    ).objects[0];
+    const cut = bounds(drawnGeometry(past, one));
+    moveToPlane(past, "page", one);
+    expect(past.plane).toBe("page");
+    expect(bounds(drawnGeometry(past, one)).maxY).toBeCloseTo(cut.maxY, 6);
+    // what would be too far off to be saved turns whole
+    const tall = { ...one, x: 1920, y: 1080, distance: 3840 };
+    for (const near of [2, 40]) {
+      const high = drawnPath(
+        tall,
+        "page",
+        [
+          { x: 100, y: 2160 },
+          { x: 3800, y: 2160 },
+          { x: 100, y: tall.y + near },
+        ],
+        false,
+        false,
+      );
+      const before = structuredClone(high.shape);
+      moveToPlane(high, "floor", tall);
+      const doc = parseDoc({ perspective: tall, objects: [high] })!;
+      expect(doc.objects[0].shape).toEqual(high.shape);
+      if (near === 2) expect(high.shape).toEqual(before);
+      else expect(high.shape).not.toEqual(before);
+    }
+    // one that goes past it turns whole, instead of losing a corner
+    const wide = reaching(end + 1);
     const points = structuredClone(wide.shape);
     moveToPlane(wide, "right", two);
     expect(wide.shape).toEqual(points);
@@ -2456,7 +2522,9 @@ describe("walls, floors and ceilings", () => {
     expect(offEdge(one, "side", p)).toBe(50);
     expect(offEdge(one, "floor", p)).toBe(-40);
     expect(offEdge(one, "page", p)).toBeNull();
-    expect(offEdge(two, "side", p)).toBeNull();
+    // with two points a side wall is the left one
+    expect(offEdge(two, "side", p)).toBe(600);
+    expect(offEdge(two, "right", p)).toBe(-600);
     // the further it is dragged out, the further from that line it starts
     const start = { x: 350, y: 400 };
     const wide = shapeOnPlane(
@@ -3037,6 +3105,371 @@ describe("walls, floors and ceilings", () => {
         }
       }
     });
+  });
+});
+
+describe("drawing point by point on walls and floors", () => {
+  const one: Perspective = {
+    enabled: true,
+    points: 1,
+    x: 400,
+    y: 240,
+    distance: 800,
+    left: -200,
+    right: 1000,
+  };
+  const two: Perspective = { ...one, points: 2 };
+  const surfaces: [Perspective, Plane][] = [
+    [one, "page"],
+    [one, "floor"],
+    [one, "side"],
+    [two, "left"],
+    [two, "right"],
+    [two, "floor"],
+    [two, "page"],
+  ];
+  const seenPoints = (by: Perspective, o: ReturnType<typeof drawnPath>) => {
+    const { toCanvas } = poseOf(by, o);
+    return o.shape.kind === "spline" ? o.shape.points.map(toCanvas) : [];
+  };
+  const thickness = (
+    by: Perspective,
+    o: Placement & { shape: Shape },
+  ): number =>
+    drawnGeometry({ ...o, modifiers: [] }, by)[0][0].strokeScale ?? 1;
+
+  it("keeps every point where it was drawn", () => {
+    let seed = 7;
+    const rnd = (lo: number, hi: number) => {
+      seed = (seed * 16807) % 2147483647;
+      return lo + ((hi - lo) * seed) / 2147483647;
+    };
+    for (let round = 0; round < 700; round++) {
+      const [by, plane] = surfaces[round % surfaces.length];
+      const drawn: Vec[] = [];
+      const count = 2 + Math.floor(rnd(0, 7));
+      while (drawn.length < count) {
+        const wide = round % 5 === 0 ? 4000 : 550;
+        const next = { x: 400 + rnd(-wide, wide), y: rnd(-200, 800) };
+        // the second one decides on which side the first one is
+        if (drawn.length === 1)
+          drawn[0] = startOn(by, plane, drawn[0], next, 8);
+        drawn.push(afterOthers(by, plane, drawn, next));
+      }
+      const closed = round % 3 === 0 && count > 2;
+      const o = drawnPath(by, plane, drawn, round % 2 === 0, closed);
+      const label = `round ${round}, ${by.points} ${plane}`;
+      expect(o.plane, label).toBe(plane);
+      // only in a wide document some points are further than can be saved
+      expect(o.scale, label).toBeGreaterThanOrEqual(1);
+      expect(o.scale, label).toBeLessThan(round % 5 ? 1.0001 : 4);
+      seenPoints(by, o).forEach((p, i) => {
+        expect(distance(p, drawn[i]), label).toBeLessThan(1e-4);
+      });
+      if (!closed) expect(thickness(by, o), label).toBeCloseTo(o.scale, 6);
+      // all of it can be saved, and is drawn: nothing is cut off
+      const doc = parseDoc({ perspective: by, objects: [o] })!;
+      expect(doc.objects[0]).toMatchObject(o);
+      const { toLocal, toCanvas } = poseOf(by, o, pointReach(by, o));
+      for (const p of drawn) {
+        // it can be dragged from there, except from closer to the horizon than
+        // it could be drawn with the points that came later
+        const seen = ontoPlane(by, o, p, pointReach(by, o));
+        const label = `round ${round}, ${p.x} ${p.y}`;
+        expect(distance(toCanvas(toLocal(p)), seen), label).toBeLessThan(1e-3);
+      }
+    }
+  });
+
+  it("is as before on the page", () => {
+    const points = [
+      { x: 100, y: 500 },
+      { x: 300, y: 500 },
+      { x: 300, y: 100 },
+    ];
+    expect(drawnPath(one, "page", points, false, false)).toEqual({
+      x: 200,
+      y: 300,
+      scale: 1,
+      rotation: 0,
+      plane: "page",
+      shape: {
+        kind: "spline",
+        points: [
+          { x: -100, y: 200, corner: true },
+          { x: 100, y: 200, corner: true },
+          { x: 100, y: -200, corner: true },
+        ],
+        closed: false,
+        smoothness: 1,
+      },
+    });
+  });
+
+  it("is what a drawing on the page becomes when it is moved there", () => {
+    const points = [
+      { x: 100, y: 540 },
+      { x: 390, y: 241 },
+      { x: 330, y: 280 },
+    ];
+    for (const [by, plane] of surfaces) {
+      for (const closed of [false, true]) {
+        const there = drawnPath(by, plane, points, false, closed);
+        const moved = drawnPath(by, "page", points, false, closed);
+        moveToPlane(moved, plane, by);
+        const expected = (there.shape as SplineShape).points;
+        expect(moved).toMatchObject({ x: there.x, y: there.y, scale: 1 });
+        (moved.shape as SplineShape).points.forEach((p, i) => {
+          expect(distance(p, expected[i])).toBeLessThan(
+            1e-6 * Math.hypot(p.x, p.y),
+          );
+        });
+        // and it can go back to the page as it was
+        moveToPlane(there, "page", by);
+        seenPoints(by, there).forEach((p, i) => {
+          expect(distance(p, points[i])).toBeLessThan(1e-6);
+        });
+        if (!closed) expect(thickness(by, there)).toBeCloseTo(1, 6);
+        // and be put there again
+        moveToPlane(there, plane, by);
+        seenPoints(by, there).forEach((p, i) => {
+          expect(distance(p, points[i])).toBeLessThan(1e-3);
+        });
+      }
+    }
+  });
+
+  it("starts beside the vanishing point of a wall, not in it", () => {
+    for (const [plane, x] of [
+      ["left", -200],
+      ["right", 1000],
+    ] as const) {
+      const end = { x: 400, y: 400 };
+      const inward = x < 400 ? 1 : -1;
+      for (const off of [0, 0.5, -0.5, 3, -7]) {
+        const from = { x: x + off, y: 240 };
+        const start = startOn(two, plane, from, end, 8);
+        const isInside = off * inward > 1;
+        expect(start.x).toBeCloseTo(isInside ? x + off : x + inward * 1.2, 6);
+        const o = shapeOnPlane(two, "line", plane, from, end, false, 8);
+        const pose = poseOf(two, { ...o, plane, rotation: 0 });
+        if (o.shape.kind !== "path") throw new Error();
+        const [[{ start: a, segments }]] = o.shape.pieces;
+        expect(distance(pose.toCanvas(a), start)).toBeLessThan(1e-3);
+        expect(distance(pose.toCanvas(segments[0].to), end)).toBeLessThan(1e-3);
+        const path = drawnPath(two, plane, [start, end], false, false);
+        expect(path.plane).toBe(plane);
+      }
+      // a text that is put there can be seen, on the wall and not past its end
+      const at = clearOfEdge(two, plane, { x, y: 240 });
+      expect(at.x).toBe(x + inward * 30);
+    }
+  });
+
+  it("draws an open line as thick as on the page, and shapes as before", () => {
+    const from = { x: 100, y: 540 }; // 300 below the horizon
+    const to = { x: 350, y: 290 }; // 50 below it, so 6 times as far off
+    const side = { x: 600, y: 540 };
+    const shape = drawnPath(one, "floor", [from, to, side], false, true);
+    const { scaleAt, toLocal } = poseOf(one, shape);
+    const sizes = [from, to, side].map((p) => scaleAt(toLocal(p)));
+    // the middle of the drawing is 175 below the horizon
+    expect(sizes[0]).toBeCloseTo(300 / 175);
+    expect(sizes[1]).toBeCloseTo(50 / 175);
+    const [a, b, c] = sizes.map((size) => 1 / size);
+    expect(thickness(one, shape)).toBeCloseTo(4 / (a + b + c + a), 6);
+    // however far from its origin it is
+    const moved = structuredClone(shape);
+    for (const p of (moved.shape as SplineShape).points) p.y -= 500;
+    const weights = [from, to, side, from].map(
+      (_, i) =>
+        1 /
+        poseOf(one, moved).scaleAt((moved.shape as SplineShape).points[i % 3]),
+    );
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    expect(thickness(one, moved)).toBeCloseTo(4 / total, 6);
+    const line = shapeOnPlane(one, "line", "floor", from, to, false, 8);
+    expect(line.shape.kind).toBe("path");
+    const placed = { ...line, plane: "floor" as const, rotation: 0 };
+    expect(thickness(one, placed)).toBeCloseTo(1, 6);
+    const pose = poseOf(one, placed);
+    if (line.shape.kind !== "path") throw new Error();
+    const [[{ start, segments }]] = line.shape.pieces;
+    expect(distance(pose.toCanvas(start), from)).toBeLessThan(1e-6);
+    expect(distance(pose.toCanvas(segments[0].to), to)).toBeLessThan(1e-6);
+    // across the horizon it ends below the pointer
+    const over = shapeOnPlane(
+      one,
+      "line",
+      "floor",
+      from,
+      { x: 500, y: 9 },
+      false,
+      8,
+    );
+    if (over.shape.kind !== "path") throw new Error();
+    const last = over.shape.pieces[0][0].segments[0].to;
+    const ends = poseOf(one, { ...placed, ...over }).toCanvas(last);
+    expect(distance(ends, { x: 500, y: 241 })).toBeLessThan(1e-3);
+    // all the way to the vanishing point it is still as thick
+    const end = afterOthers(one, "floor", [from], { x: 400, y: 200 }, from);
+    const long = shapeOnPlane(one, "line", "floor", from, end, false, 8);
+    expect(thickness(one, { ...placed, ...long })).toBeCloseTo(1, 6);
+    // also after pulling one end towards the viewer
+    const curve = drawnPath(
+      one,
+      "floor",
+      [to, { x: 380, y: 262 }],
+      true,
+      false,
+    );
+    const pulled = structuredClone(curve);
+    const nearer = poseOf(one, curve).toLocal({ x: 90, y: 560 });
+    Object.assign((pulled.shape as SplineShape).points[0], nearer);
+    expect(thickness(one, pulled)).toBeCloseTo(1, 6);
+    // the walls that are pulled up from it are outlined as thick
+    const modifiers = [
+      {
+        id: "m",
+        type: "extrude",
+        name: "Extrude",
+        enabled: true,
+        expanded: true,
+        params: { depth: 50 },
+      },
+    ];
+    const walls = drawnGeometry({ ...placed, ...long, modifiers }, one);
+    expect(walls.length).toBeGreaterThan(0);
+    for (const [sub] of walls) expect(sub.strokeScale).toBeCloseTo(1, 6);
+    // and copies that are further away are thinner
+    const copies = drawnGeometry(
+      {
+        ...drawnPath(one, "floor", [from, side], false, false),
+        modifiers: [
+          {
+            id: "a",
+            type: "array",
+            name: "Array",
+            enabled: true,
+            expanded: true,
+            params: {
+              ...getModifier("array")!.defaults(bounds([])),
+              relativeX: 0,
+              offsetY: -800,
+            },
+          },
+        ],
+      },
+      one,
+    ).map(([sub]) => sub.strokeScale!);
+    expect(copies[0]).toBeCloseTo(1, 6);
+    expect(copies[1]).toBeCloseTo(1 / 2, 6);
+    expect(copies[2]).toBeCloseTo(1 / 3, 6);
+  });
+
+  it("stays below the horizon, and on its own side of the room", () => {
+    const from = { x: 100, y: 540 };
+    const over = { x: 500, y: 100 };
+    const close = afterOthers(one, "floor", [from], over);
+    expect(close.x).toBe(500);
+    expect(close.y).toBeCloseTo(241);
+    // on the way there it stays on the line
+    const ahead = afterOthers(one, "floor", [from], over, from);
+    expect(ahead.y).toBeCloseTo(241);
+    expect(cross(sub(ahead, from), sub(over, from))).toBeCloseTo(0, 6);
+    // a point at the horizon can still go sideways along it
+    const along = afterOthers(one, "floor", [from, close], over, close);
+    expect(distance(along, close)).toBeLessThan(1e-6);
+    const right = { x: 700, y: 90 };
+    const sideways = afterOthers(one, "floor", [from, close], right, close);
+    expect(sideways.x).toBeCloseTo(700);
+    expect(sideways.y).toBeCloseTo(241);
+    // what is on it stays exactly where it is
+    const p = { x: 512.3, y: 241.7 };
+    expect(afterOthers(one, "floor", [from], p)).toBe(p);
+    expect(afterOthers(one, "page", [from], over)).toBe(over);
+    // the other kinds
+    const ceiling = afterOthers(one, "floor", [{ x: 100, y: 40 }], from);
+    expect(ceiling.y).toBeCloseTo(239);
+    // from very near it is a bit further below, or it would be endlessly far
+    const near = afterOthers(one, "floor", [{ x: 100, y: 1740 }], over);
+    expect(near.y).toBeCloseTo(243);
+    // whichever of the points is the near one
+    const both = [
+      { x: 100, y: 250 },
+      { x: 100, y: 1740 },
+    ];
+    expect(afterOthers(one, "floor", both, over).y).toBeCloseTo(243);
+    const first = afterOthers(one, "floor", [{ x: 100, y: 241 }], over);
+    expect(first.y).toBeCloseTo(241);
+    const wall = afterOthers(one, "side", [{ x: 700, y: 40 }], from);
+    expect(wall.x).toBeCloseTo(401);
+    expect(wall.y).toBe(540);
+    const left = afterOthers(two, "left", [{ x: 400, y: 40 }], {
+      x: -900,
+      y: 9,
+    });
+    expect(left.x).toBeCloseTo(-200 + 600 / 500);
+    const wide = afterOthers(two, "right", [{ x: 800, y: 40 }], {
+      x: 1900,
+      y: 9,
+    });
+    expect(wide.x).toBeCloseTo(999);
+  });
+
+  it("starts on the side of the horizon that the next point is on", () => {
+    const at = (y: number) => ({ x: 300, y });
+    const start = (a: number, b: number, tolerance = 8) =>
+      startOn(one, "floor", at(a), at(b), tolerance).y;
+    expect(start(237, 400)).toBe(241);
+    expect(start(243, 100)).toBe(239);
+    expect(start(243, 400)).toBe(243);
+    expect(start(240, 1240)).toBe(242);
+    // too far off to be meant for the other side
+    expect(start(200, 400)).toBe(200);
+    expect(startOn(one, "page", at(240), at(9), 8)).toEqual(at(240));
+  });
+
+  it("stays on the page when the points are on both sides", () => {
+    const points = [
+      { x: 100, y: 500 },
+      { x: 600, y: 480 },
+    ];
+    expect(drawnPath(one, "floor", points, false, false).plane).toBe("floor");
+    const flat = drawnPath(one, "side", points, false, false);
+    expect(flat).toMatchObject({ plane: "page", x: 350, y: 490, scale: 1 });
+    // facing the viewer there are no left and right walls
+    const front = drawnPath(one, "left", points, false, false);
+    expect(front).toMatchObject({ x: 350, y: 490, scale: 1 });
+  });
+
+  it("only has the directions of the plane as guides", () => {
+    const from = [{ x: 100, y: 540 }];
+    const guides = (by: Perspective, plane: Plane | undefined, p: Vec) =>
+      snapToPerspective(by, p, { from, tolerance: 8, plane })?.point;
+    const up = { x: 103, y: 300 };
+    const level = { x: 300, y: 543 };
+    const onWay = (end: Vec) => lerp(from[0], end, 0.5);
+    const [vanishing, left, right] = [
+      { x: 400, y: 240 },
+      { x: -200, y: 240 },
+      { x: 1000, y: 240 },
+    ];
+    const cases: [Perspective, Plane | undefined, Vec[], Vec[]][] = [
+      [one, undefined, [up, level, onWay(vanishing)], []],
+      [one, "page", [up, level, onWay(vanishing)], []],
+      [one, "floor", [level, onWay(vanishing)], [up]],
+      [one, "side", [up, onWay(vanishing)], [level]],
+      [two, "page", [up, onWay(left), onWay(right)], [level]],
+      [two, "left", [up, onWay(left)], [level, onWay(right)]],
+      [two, "right", [up, onWay(right)], [level, onWay(left)]],
+      [two, "floor", [onWay(left), onWay(right)], [up, level]],
+    ];
+    for (const [by, plane, on, off] of cases) {
+      const label = `${by.points} ${plane}`;
+      for (const p of on) expect(guides(by, plane, p), label).toBeDefined();
+      for (const p of off) expect(guides(by, plane, p), label).toBeUndefined();
+    }
   });
 });
 
