@@ -2,8 +2,11 @@
 name: Deploy static content to Pages
 
 on:
-  # Runs on pushes targeting the default branch
+  # Runs on every push to master, so that it can be tested live right away, and
+  # on version tags
   push:
+    branches:
+      - master
     tags:
       - "*.*.*"
 
@@ -16,10 +19,11 @@ permissions:
   pages: write
   id-token: write
 
-# Allow one concurrent deployment
+# One deployment at a time. The next one waits, so that a push that fails doesn't
+# stop one that works
 concurrency:
   group: 'pages'
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   # Single deploy job since we're just deploying
@@ -38,6 +42,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci
+      - name: Test
+        run: npm test
       - name: Build
         run: npm run build
       - name: Setup Pages

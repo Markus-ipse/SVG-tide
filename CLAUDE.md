@@ -16,7 +16,7 @@ npm run build                      # tsc -b && vite build
 npm run prettier                   # format src/
 ```
 
-Deploys to GitHub Pages run when a tag matching `*.*.*` is pushed, or when the workflow is started by hand (`.github/workflows/deploy.yml`); `npm run release` (release-it) creates the version tag and GitHub release. Pushing to master does not deploy.
+Every push to master deploys to GitHub Pages (`.github/workflows/deploy.yml`) if the tests and the build pass, and is live about two minutes later. Pushing a tag matching `*.*.*` and starting the workflow by hand do the same. `npm run release` (release-it) is only for a new version number: it creates the version tag and GitHub release.
 
 ## Git workflow
 
