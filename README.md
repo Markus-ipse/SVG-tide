@@ -35,7 +35,7 @@ Press **H** (or the perspective button in the top bar) for one-point perspective
 
 Choose **Floor/ceiling** next to **Draw on** in the top bar, with one or two vanishing points. Everything new then lies down: on a floor when you start below the horizon, on a ceiling when you start above it.
 
-- **Lines and paths**: Line, Pen and Curve draw on the floor as well, and snap to its own two directions. They stop just below the horizon. A line looks as thick as on the page, also when it goes far away.
+- **Lines and paths**: Line, Pen and Curve draw on the floor as well, and snap to its own two directions. They stop just below the horizon. They are drawn as thick as on the page, also when one end is far away, and get thinner when you move them away from you.
 
 - **Height**: the blue handle of a shape on the floor goes straight up, and on a ceiling straight down. The result can be taller than the horizon, like a pillar. "Open front" leaves out the side that faces you: the top of a box you look down into, or the bottom of one that is above eye level.
 - **Moving** a shape slides it over the floor. It gets smaller towards the horizon and never crosses it. You can grab a tall shape anywhere.

@@ -16,7 +16,6 @@ import {
   objectFilter,
   objectTransformAttr,
   piecePaint,
-  sceneOf,
   rotateAboutCenter,
 } from "../core/evaluate";
 import {
@@ -304,9 +303,9 @@ const ObjectView = memo(function ObjectView({
   const scene = useMemo(
     () =>
       deep || isTurned || scale !== 1
-        ? sceneOf({ shape, x, y, rotation, plane, scale }, perspective)
+        ? sceneFor(perspective, { x, y, rotation, plane, scale })
         : null,
-    [deep, isTurned, shape, x, y, rotation, plane, scale, perspective],
+    [deep, isTurned, x, y, rotation, plane, scale, perspective],
   );
   const geometry = useMemo(
     () => (scene ? projectGeometry(flat, scene) : flat),

@@ -23,7 +23,7 @@ import {
   seePiece,
   seenAt,
   isOpen,
-  weightOf,
+  thicknessOf,
 } from "./projective";
 import { remember } from "./remember";
 import { isSameLook } from "./sides";
@@ -813,7 +813,6 @@ export function projectGeometry(
    */
   const draw = (
     near: number,
-    isLine: boolean,
     build: <P extends Vec>(to: (depth: number) => (p: Vec) => P) => Piece<P>,
   ): Piece | null => {
     let seen: Piece | null;
@@ -822,12 +821,10 @@ export function projectGeometry(
       const to = (depth: number) => (p: Vec) => liftTo(view, p, depth);
       seen = seePiece(build(to), room);
       // the outlines of the sides are as thick as the one of the front
-      strokeScale =
-        scale /
-        weightOf(
-          build(() => to(near)),
-          isLine,
-        );
+      strokeScale = thicknessOf(
+        build(() => to(near)),
+        scale,
+      );
     } else {
       seen = build(
         (depth) => (p) => lerp(vanishing, p, depthScale(depth, viewer)),
@@ -907,7 +904,7 @@ export function projectGeometry(
             ...(fill && { fill }),
             ...(sideOf && { key: String(sideOf(edge)), hidden }),
           };
-          const drawn = draw(from - viewer, isOpen(piece), (at) =>
+          const drawn = draw(from - viewer, (at) =>
             wallPiece(wall, at(from - viewer), at(to - viewer), side),
           );
           if (!drawn) continue;
@@ -958,7 +955,7 @@ export function projectGeometry(
         look && (look.fill || sideOf)
           ? { amount: 0, light: 0, ...look, ...(sideOf && { key: BACK }) }
           : undefined;
-      const flat = draw(at - viewer, isOpen(piece), (place) =>
+      const flat = draw(at - viewer, (place) =>
         piece.map((s) => ({
           ...mapSubpath(s, place(at - viewer)),
           depth: undefined,

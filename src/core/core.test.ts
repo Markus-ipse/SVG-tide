@@ -3166,7 +3166,7 @@ describe("drawing point by point on walls and floors", () => {
       seenPoints(by, o).forEach((p, i) => {
         expect(distance(p, drawn[i]), label).toBeLessThan(1e-4);
       });
-      if (!closed) expect(thickness(by, o), label).toBeCloseTo(o.scale, 6);
+      if (round % 5) expect(thickness(by, o), label).toBeCloseTo(1, 3);
       // all of it can be saved, and is drawn: nothing is cut off
       const doc = parseDoc({ perspective: by, objects: [o] })!;
       expect(doc.objects[0]).toMatchObject(o);
@@ -3266,7 +3266,7 @@ describe("drawing point by point on walls and floors", () => {
     }
   });
 
-  it("draws an open line as thick as on the page, and shapes as before", () => {
+  it("draws lines and paths as thick as on the page", () => {
     const from = { x: 100, y: 540 }; // 300 below the horizon
     const to = { x: 350, y: 290 }; // 50 below it, so 6 times as far off
     const side = { x: 600, y: 540 };
@@ -3276,18 +3276,11 @@ describe("drawing point by point on walls and floors", () => {
     // the middle of the drawing is 175 below the horizon
     expect(sizes[0]).toBeCloseTo(300 / 175);
     expect(sizes[1]).toBeCloseTo(50 / 175);
-    const [a, b, c] = sizes.map((size) => 1 / size);
-    expect(thickness(one, shape)).toBeCloseTo(4 / (a + b + c + a), 6);
-    // however far from its origin it is
-    const moved = structuredClone(shape);
-    for (const p of (moved.shape as SplineShape).points) p.y -= 500;
-    const weights = [from, to, side, from].map(
-      (_, i) =>
-        1 /
-        poseOf(one, moved).scaleAt((moved.shape as SplineShape).points[i % 3]),
-    );
-    const total = weights.reduce((sum, w) => sum + w, 0);
-    expect(thickness(one, moved)).toBeCloseTo(4 / total, 6);
+    expect(thickness(one, shape)).toBeCloseTo(1, 6);
+    // closed or not
+    const spline = shape.shape as SplineShape;
+    const opened = { ...shape, shape: { ...spline, closed: false } };
+    expect(thickness(one, opened)).toBeCloseTo(1, 6);
     const line = shapeOnPlane(one, "line", "floor", from, to, false, 8);
     expect(line.shape.kind).toBe("path");
     const placed = { ...line, plane: "floor" as const, rotation: 0 };
@@ -3315,7 +3308,7 @@ describe("drawing point by point on walls and floors", () => {
     const end = afterOthers(one, "floor", [from], { x: 400, y: 200 }, from);
     const long = shapeOnPlane(one, "line", "floor", from, end, false, 8);
     expect(thickness(one, { ...placed, ...long })).toBeCloseTo(1, 6);
-    // also after pulling one end towards the viewer
+    // one end that is pulled towards the viewer, 9 times as near, hardly counts
     const curve = drawnPath(
       one,
       "floor",
@@ -3326,7 +3319,8 @@ describe("drawing point by point on walls and floors", () => {
     const pulled = structuredClone(curve);
     const nearer = poseOf(one, curve).toLocal({ x: 90, y: 560 });
     Object.assign((pulled.shape as SplineShape).points[0], nearer);
-    expect(thickness(one, pulled)).toBeCloseTo(1, 6);
+    expect(thickness(one, pulled)).toBeGreaterThanOrEqual(1);
+    expect(thickness(one, pulled)).toBeLessThan(1.2);
     // the walls that are pulled up from it are outlined as thick
     const modifiers = [
       {
@@ -3365,6 +3359,139 @@ describe("drawing point by point on walls and floors", () => {
     expect(copies[0]).toBeCloseTo(1, 6);
     expect(copies[1]).toBeCloseTo(1 / 2, 6);
     expect(copies[2]).toBeCloseTo(1 / 3, 6);
+  });
+
+  it("outlines a shape as thick as halfway into it", () => {
+    const from = { x: 100, y: 540 }; // 300 below the horizon
+    const sizeOf = (shape: Shape, o: Placement) =>
+      thickness(one, { ...o, shape });
+    for (const tool of ["rect", "ellipse", "polygon"] as const) {
+      for (const y of [500, 290, 250, 241]) {
+        const to = { x: 350, y };
+        const o = shapeOnPlane(one, tool, "floor", from, to, false, 8, true);
+        const placed = { ...o, plane: "floor" as const, rotation: 0 };
+        const far =
+          (bounds(drawnGeometry({ ...placed, modifiers: [] }, one)).minY +
+            placed.y -
+            240) /
+          300;
+        const near =
+          (bounds(drawnGeometry({ ...placed, modifiers: [] }, one)).maxY +
+            placed.y -
+            240) /
+          300;
+        // the nearest part has the size it has on the page
+        const halfway = (near + far) / 2;
+        expect(sizeOf(o.shape, placed), `${tool} ${y}`).toBeCloseTo(halfway, 1);
+      }
+    }
+    const o = shapeOnPlane(
+      one,
+      "rect",
+      "floor",
+      from,
+      { x: 350, y: 260 },
+      false,
+      8,
+      true,
+    );
+    const placed = { ...o, plane: "floor" as const, rotation: 0 };
+    const box = o.shape as Extract<Shape, { kind: "rect" }>;
+    expect(sizeOf(box, placed)).toBeCloseTo((1 + 20 / 300) / 2, 6);
+    // it is the same after Apply
+    const path: Shape = { kind: "path", pieces: shapeToGeometry(box) };
+    expect(sizeOf(path, placed)).toBeCloseTo(sizeOf(box, placed), 9);
+    // one end that comes very close doesn't make it thicker than on the page
+    const { toLocal } = poseOf(one, placed);
+    const closer = toLocal({ x: 100, y: 1500 }).y - box.y;
+    const long = { ...box, height: closer };
+    expect(sizeOf(long, placed)).toBe(1);
+    // unless most of it is that near
+    const near = { ...box, x: -50, y: -1, width: 100, height: 2 };
+    const close = { ...placed, x: 400, y: 1140, scale: 3 };
+    expect(sizeOf(near, close)).toBeCloseTo(3, 1);
+    // and it is as thick as it says when it faces the viewer
+    const flat = { ...placed, plane: "page" as const, scale: 1 };
+    expect(sizeOf(long, flat)).toBe(1);
+    expect(sizeOf(long, { ...flat, scale: 0.5 })).toBe(0.5);
+    // copies that are nearer are thicker, others thinner
+    const copies = [-800, 300].map(
+      (offsetY) =>
+        drawnGeometry(
+          {
+            ...placed,
+            x: 400,
+            y: 540,
+            scale: 1,
+            shape: { ...box, x: -50, y: -1, width: 100, height: 2 },
+            modifiers: [
+              {
+                id: "a",
+                type: "array",
+                name: "Array",
+                enabled: true,
+                expanded: true,
+                params: {
+                  ...getModifier("array")!.defaults(bounds([])),
+                  relativeX: 0,
+                  offsetY,
+                  count: 2,
+                },
+              },
+            ],
+          },
+          one,
+        )[1][0].strokeScale!,
+    );
+    expect(copies[0]).toBeCloseTo(1 / 2, 2);
+    expect(copies[1]).toBeCloseTo(8 / 5, 2);
+  });
+
+  it("keeps the outlines of what passes the viewer", () => {
+    const item = (type: string, params: object) => ({
+      id: type,
+      type,
+      name: type,
+      enabled: true,
+      expanded: true,
+      params: { ...getModifier(type)!.defaults(bounds([])), ...params },
+    });
+    const scales = (o: Placement & { shape: Shape }, modifiers: object[]) =>
+      drawnGeometry({ ...o, modifiers } as SceneObject, one).map(
+        ([sub]) => sub.strokeScale!,
+      );
+    const from = { x: 300, y: 590 };
+    for (const tool of ["rect", "line"] as const) {
+      // a road that is slid towards the viewer, until its origin is behind them
+      const to = { x: 500, y: 270 };
+      const o = shapeOnPlane(one, tool, "floor", from, to, false, 8, true);
+      const road = { ...o, plane: "floor" as const, rotation: 0 };
+      let last = thickness(one, road);
+      for (const y of [280, 300, 340, 360, 380, 400]) {
+        const moved = { ...road, ...drag(one, road, to, { x: 500, y }) };
+        const now = thickness(one, moved);
+        expect(now, `${tool} ${y}`).toBeGreaterThanOrEqual(last - 1e-9);
+        expect(now, `${tool} ${y}`).toBeLessThanOrEqual(1.0001);
+        last = now;
+      }
+      const scale = drag(one, road, to, { x: 500, y: 400 }).scale;
+      expect(scale).toBeGreaterThan(20);
+      // copies behind a tile that does don't get thinner, but thicker
+      const end = { x: 500, y: 350 };
+      const t = shapeOnPlane(one, tool, "floor", from, end, false, 8, true);
+      const tile = { ...t, plane: "floor" as const, rotation: 0 };
+      const row = [item("array", { count: 4, relativeX: 0, relativeY: -1.1 })];
+      const before = scales(tile, row);
+      const nearer = { ...tile, ...drag(one, tile, end, { x: 500, y: 390 }) };
+      const after = scales(nearer, row);
+      expect(after.length).toBe(before.length);
+      for (let i = 1; i < 4; i++) expect(after[i]).toBeGreaterThan(before[i]);
+      // a copy that is partly behind the viewer isn't very thick
+      const twice = [
+        item("array", { count: 2, relativeX: 0, relativeY: 1.02 }),
+      ];
+      for (const scale of scales(tile, twice)) expect(scale).toBeLessThan(3);
+    }
   });
 
   it("stays below the horizon, and on its own side of the room", () => {

@@ -271,11 +271,13 @@ function clip(sub: Subpath<Lifted>): Subpath<Lifted>[] {
 }
 
 /**
- * The average weight along a piece: how much thinner its outline looks. With one
- * end far away that would leave nothing of an open line, so for that it is the
- * weight halfway between its nearest and furthest point as they are seen.
+ * How thick the outline of a piece is, when it is `scale` where the weight is 1.
+ * It is the same all around: as halfway between the nearest and furthest point as
+ * they are seen. With the average weight nothing would be left of it when one end
+ * is far away. But that is the limit for what is nearer than the page, as one end
+ * that comes very close, or is behind the viewer, would count too much.
  */
-export function weightOf(piece: Piece<Lifted>, isOpen: boolean): number {
+export function thicknessOf(piece: Piece<Lifted>, scale: number): number {
   let total = 0;
   let points = 0;
   let nearest = Infinity;
@@ -291,7 +293,8 @@ export function weightOf(piece: Piece<Lifted>, isOpen: boolean): number {
     add(start);
     for (const { to } of segments) add(to);
   }
-  return isOpen ? 2 / (1 / nearest + 1 / furthest) : total / points;
+  const halfway = (1 / nearest + 1 / furthest) / 2;
+  return Math.min(scale * halfway, Math.max(1, (scale * points) / total));
 }
 
 export const isOpen = (piece: Piece) => piece.every((s) => !s.closed);
@@ -344,7 +347,7 @@ export function mapProjective(
   const room = roomFor(geometry);
   return geometry.flatMap((piece) => {
     const lifted = piece.map((s) => mapSubpath(s, (p) => lift(m, p)));
-    const strokeScale = scale / weightOf(lifted, isOpen(piece));
+    const strokeScale = thicknessOf(lifted, scale);
     const seen = seePiece(lifted, room);
     return seen ? [seen.map((s) => ({ ...s, strokeScale }))] : [];
   });

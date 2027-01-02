@@ -159,7 +159,6 @@ export interface Scene {
   distance: number;
   /** The object's rotation in radians, to turn local directions into upright ones. */
   rotation: number;
-  /** How thick outlines are where the weight is 1: the object's scale, see `sceneOf`. */
   scale: number;
   /** How the object's plane is seen. Null when it is seen as it is. */
   view: View | null;
