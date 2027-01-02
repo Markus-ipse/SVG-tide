@@ -9,6 +9,7 @@ import { shapeToGeometry } from "../core/shapes";
 import { Vec } from "../core/vec";
 import { useStore } from "../state/store";
 import { ACCENT } from "./SelectionOverlay";
+import { useGrow } from "./useMedia";
 
 /** The arrows that point from a corner to the opposite one. */
 const cursorAt = (corner: Vec, opposite: Vec) =>
@@ -50,6 +51,7 @@ export function GroupOverlay({
   zoom: number;
 }) {
   const px = 1 / zoom;
+  const big = px * useGrow();
   const perspective = useStore((s) => s.doc.perspective);
   const corners = useMemo(() => {
     const { spot, box } = groupFrame(perspective, objects);
@@ -75,10 +77,10 @@ export function GroupOverlay({
         <rect
           key={i}
           data-group-corner={i}
-          x={p.x - 4 * px}
-          y={p.y - 4 * px}
-          width={8 * px}
-          height={8 * px}
+          x={p.x - 4 * big}
+          y={p.y - 4 * big}
+          width={8 * big}
+          height={8 * big}
           fill="#fff"
           stroke={ACCENT}
           strokeWidth={1.5 * px}

@@ -94,7 +94,7 @@ function AddMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex h-8 w-full items-center justify-center gap-1.5 rounded border border-neutral-700 bg-neutral-800 text-xs text-neutral-200 hover:border-neutral-600 hover:bg-neutral-700"
+        className="flex h-8 w-full coarse:h-10 items-center justify-center gap-1.5 rounded border border-neutral-700 bg-neutral-800 text-xs text-neutral-200 hover:border-neutral-600 hover:bg-neutral-700"
       >
         <PlusIcon className="h-4 w-4" /> Add {config.noun}
       </button>
@@ -108,7 +108,7 @@ function AddMenu({
               <button
                 type="button"
                 role="menuitem"
-                className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-orange-500/20"
+                className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-orange-500/20 coarse:py-2.5"
                 onClick={() => {
                   config.add(objectId, def.type);
                   setOpen(false);
@@ -224,18 +224,18 @@ function ItemPanel({
       data-effect={config.list === "effects" ? modifier.type : undefined}
       className={`rounded border border-neutral-700 ${modifier.enabled ? "" : "opacity-60"}`}
     >
-      <header className="flex h-8 items-center gap-0.5 rounded-t bg-neutral-800 pl-1 pr-0.5">
+      <header className="flex h-8 items-center gap-0.5 coarse:h-10 rounded-t bg-neutral-800 pl-1 pr-0.5">
         <span
           {...dragHandleProps}
           title="Drag to reorder"
-          className="flex h-7 w-4 shrink-0 cursor-grab items-center justify-center text-neutral-500 hover:text-neutral-200"
+          className="flex h-7 w-4 shrink-0 coarse:h-10 coarse:w-7 cursor-grab items-center justify-center text-neutral-500 hover:text-neutral-200"
         >
           <Bars2Icon className="h-3.5 w-3.5" />
         </span>
         <button
           type="button"
           aria-label={modifier.expanded ? "Collapse" : "Expand"}
-          className="flex h-7 w-5 shrink-0 items-center justify-center text-neutral-400 hover:text-white"
+          className="flex h-7 w-5 shrink-0 coarse:h-10 coarse:w-7 items-center justify-center text-neutral-400 hover:text-white"
           onClick={() => update((m) => void (m.expanded = !m.expanded))}
         >
           {modifier.expanded ? (
@@ -249,7 +249,7 @@ function ItemPanel({
         </span>
         <input
           aria-label={`${config.noun[0].toUpperCase()}${config.noun.slice(1)} name`}
-          className="ml-1 min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-xs font-medium text-neutral-100 outline-none hover:bg-neutral-700 focus:bg-neutral-950"
+          className="ml-1 min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-xs font-medium text-neutral-100 outline-none hover:bg-neutral-700 focus:bg-neutral-950 coarse:text-base"
           value={modifier.name}
           onChange={(e) =>
             update((m) => void (m.name = e.target.value), `${modifier.id}:name`)
@@ -380,12 +380,27 @@ function Stack({
   );
 }
 
+/** On a phone the list has a place of its own, that would be empty. */
+const NoObject = ({ config }: { config: StackConfig }) => (
+  <p className="hidden p-3 text-xs leading-relaxed text-neutral-500 compact:block">
+    Select a single object to give it {config.list}.
+  </p>
+);
+
 export function ModifierStack() {
   const object = useSelectedObject();
-  return object ? <Stack object={object} config={MODIFIER_STACK} /> : null;
+  return object ? (
+    <Stack object={object} config={MODIFIER_STACK} />
+  ) : (
+    <NoObject config={MODIFIER_STACK} />
+  );
 }
 
 export function EffectStack() {
   const object = useSelectedObject();
-  return object ? <Stack object={object} config={EFFECT_STACK} /> : null;
+  return object ? (
+    <Stack object={object} config={EFFECT_STACK} />
+  ) : (
+    <NoObject config={EFFECT_STACK} />
+  );
 }

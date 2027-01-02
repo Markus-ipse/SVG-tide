@@ -23,6 +23,7 @@ interface NumberFieldProps {
 
 /** Width of the arrows at both ends, which take one step when clicked. */
 const ARROW = 18;
+const TOUCH_ARROW = 32;
 /** A range of no more steps than this shows as a bar, or is a count. */
 const SHORT_RANGE = 200;
 /** Pixels to drag to count one further. */
@@ -129,14 +130,15 @@ export function NumberField({
         useStore.getState().endHold(isKept);
         setIsDragging(false);
       },
-      click({ clientX }) {
+      click({ clientX, pointerType }) {
+        const arrow = pointerType === "touch" ? TOUCH_ARROW : ARROW;
         const { left, right } = input.current!.getBoundingClientRect();
         const by =
           field !== input.current
             ? 0
-            : clientX < left + ARROW
+            : clientX < left + arrow
               ? -step
-              : clientX > right - ARROW
+              : clientX > right - arrow
                 ? step
                 : 0;
         if (by) latest.current.commit(latest.current.value + by, digits + 2);
@@ -165,7 +167,7 @@ export function NumberField({
   };
 
   return (
-    <div className="flex min-h-7 items-center gap-2 text-xs">
+    <div className="flex min-h-7 items-center gap-2 text-xs coarse:min-h-10">
       <span
         className="w-24 shrink-0 cursor-ew-resize touch-pan-y select-none truncate text-neutral-400 hover:text-neutral-200"
         onPointerDown={onPointerDown}
@@ -230,7 +232,7 @@ export function NumberField({
             <svg
               key={side}
               viewBox="0 0 6 10"
-              className={`pointer-events-none absolute top-1/2 h-2 w-1.5 -translate-y-1/2 fill-none stroke-neutral-300 stroke-2 opacity-0 group-hover/number:opacity-100 ${side}`}
+              className={`pointer-events-none absolute top-1/2 h-2 w-1.5 -translate-y-1/2 fill-none stroke-neutral-300 stroke-2 opacity-0 group-hover/number:opacity-100 coarse:opacity-100 ${side}`}
             >
               <path d={side === "left-1" ? "M5 1 1 5l4 4" : "M1 1l4 4-4 4"} />
             </svg>

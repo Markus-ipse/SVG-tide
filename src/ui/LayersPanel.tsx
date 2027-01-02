@@ -26,7 +26,7 @@ export function LayersPanel() {
       const between = ids.slice(Math.min(last, at), Math.max(last, at) + 1);
       const rest = [...selectedIds, ...between].filter((other) => other !== id);
       store().select([...new Set(rest), id]);
-    } else if (e.ctrlKey || e.metaKey) {
+    } else if (e.ctrlKey || e.metaKey || store().picksMore) {
       store().select(toggled(selectedIds, id));
     } else {
       store().select([id]);
@@ -56,7 +56,7 @@ export function LayersPanel() {
             <ul
               ref={drop.innerRef}
               {...drop.droppableProps}
-              className="max-h-48 overflow-y-auto"
+              className="max-h-48 overflow-y-auto compact:max-h-none"
             >
               {layers.map((o, index) => (
                 <Draggable key={o.id} draggableId={o.id} index={index}>
@@ -67,7 +67,7 @@ export function LayersPanel() {
                       {...dragProps.dragHandleProps}
                       onClick={(e) => onRowClick(e, o.id)}
                       onDoubleClick={() => setRenaming(o.id)}
-                      className={`group flex h-7 select-none items-center gap-1 rounded pl-2 text-xs ${
+                      className={`group flex h-7 select-none coarse:h-10 items-center gap-1 rounded pl-2 text-xs ${
                         selectedIds.includes(o.id)
                           ? "bg-orange-500/20 text-orange-100"
                           : "text-neutral-300 hover:bg-neutral-800"
@@ -117,7 +117,7 @@ export function LayersPanel() {
                         className="flex"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="flex opacity-0 group-hover:opacity-100">
+                        <span className="flex opacity-0 group-hover:opacity-100 coarse:opacity-100">
                           <IconButton
                             title="Duplicate"
                             onClick={() => store().duplicateObjects([o.id])}

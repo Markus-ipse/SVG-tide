@@ -21,6 +21,7 @@ import { Vec } from "../core/vec";
 import {
   Choice,
   ColorField,
+  Hint,
   Row,
   Section,
   Select,
@@ -287,10 +288,11 @@ function ShapeFields({ object }: { object: SceneObject }) {
             </>
           ) : (
             <p className="pt-2 text-xs leading-relaxed text-neutral-500">
-              {shape.points.length} points. Drag a point to move it,
-              double-click the outline to add one, double-click a point to
-              switch between corner and smooth, and press Delete to remove the
-              selected point.
+              {shape.points.length} points. Drag a point to move it.{" "}
+              <Hint
+                mouse="Double-click the outline to add one, double-click a point to switch between corner and smooth, and press Delete to remove the selected point."
+                touch="Double-tap the outline to add one. Tap a point to make it smooth or a corner, or to delete it."
+              />
             </p>
           )}
         </>
@@ -421,11 +423,22 @@ function PerspectiveFields() {
         </>
       )}
       <p className="pt-2 text-xs leading-relaxed text-neutral-500">
-        {enabled && points === 2
-          ? "Drag the blue points to move them: closer together gives a stronger perspective. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Pull a shape's blue handle to give it depth."
-          : enabled
-            ? "Drag the blue point to move the vanishing point. Draw on says what new shapes are on: a side wall is the left or the right one depending on the side of the blue point, and a floor below the horizon is a ceiling above it. Line, Pen and Curve snap to the perspective (Shift: always, Alt: never). Select a shape and pull its blue handle to give it depth."
-            : "Show a vanishing point to draw towards (H)."}
+        {!enabled && (
+          <>
+            Show a vanishing point to draw towards
+            <span className="coarse:hidden"> (H)</span>.
+          </>
+        )}
+        {enabled && (
+          <>
+            {points === 2
+              ? "Drag the blue points to move them: closer together gives a stronger perspective. Draw on says what new shapes are on: a floor below the horizon is a ceiling above it."
+              : "Drag the blue point to move the vanishing point. Draw on says what new shapes are on: a side wall is the left or the right one depending on the side of the blue point, and a floor below the horizon is a ceiling above it."}{" "}
+            Line, Pen and Curve snap to the perspective
+            <span className="coarse:hidden"> (Shift: always, Alt: never)</span>.
+            Select a shape and pull its blue handle to give it depth.
+          </>
+        )}
       </p>
     </Section>
   );
@@ -464,8 +477,12 @@ export function PropertiesPanel() {
       <Section title={`${count} objects selected`}>
         <p className="py-1 text-xs leading-relaxed text-neutral-500">
           Drag one of them to move them all, or a corner of the box to scale
-          them. Shift + click adds or removes an object. Select a single one to
-          change its settings.
+          them.{" "}
+          <Hint
+            mouse="Shift + click adds or removes an object."
+            touch="With Select more on, a tap adds or removes an object."
+          />{" "}
+          Select a single one to change its settings.
         </p>
       </Section>
     );

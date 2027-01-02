@@ -6,10 +6,28 @@ html,
 body,
 #root {
   height: 100%;
+  /* without what the browser shows over the page on a phone */
+  height: 100dvh;
 }
 
 body {
   overflow: hidden;
   overscroll-behavior: none;
   color-scheme: dark;
+  /* also seen next to the notch of a phone that lies on its side */
+  background: theme("colors.neutral.900");
+  /* no zooming in when two buttons are tapped quickly */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer base {
+  @media (pointer: coarse) {
+    /* an iPhone zooms in on a field with smaller letters */
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
 }

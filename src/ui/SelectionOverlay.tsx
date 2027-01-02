@@ -9,6 +9,7 @@ import { getModifier } from "../modifiers";
 import { Vec, add, scale as times, sub } from "../core/vec";
 import { useStore } from "../state/store";
 import { PERSPECTIVE } from "./PerspectiveGuides";
+import { useGrow } from "./useMedia";
 import { depthHandles, depthTargets, placeDepthHandles } from "./depthHandles";
 
 export const ACCENT = "#f97316";
@@ -38,6 +39,8 @@ export function SelectionOverlay({
   zoom: number;
 }) {
   const px = 1 / zoom;
+  /** The same for handles, which are bigger for a finger. */
+  const big = px * useGrow();
   const selectedPoint = useStore((s) => s.selectedPoint);
   const perspective = useStore((s) => s.doc.perspective);
   const { shape, modifiers, x, y, rotation, plane, scale } = object;
@@ -129,7 +132,7 @@ export function SelectionOverlay({
           data-handle="rotate"
           cx={rotateAt.x}
           cy={rotateAt.y}
-          r={4.5 * px}
+          r={4.5 * big}
           fill="#fff"
           stroke={ACCENT}
           strokeWidth={1.5 * px}
@@ -137,6 +140,10 @@ export function SelectionOverlay({
         />
 
         {HANDLES.map(([hx, hy, cursor]) => {
+          // a straight line has nothing to stretch to the side; the handle would
+          // only be in the way in the middle of it
+          if (!hx && shapeBox.maxY - shapeBox.minY < 1e-6) return null;
+          if (!hy && shapeBox.maxX - shapeBox.minX < 1e-6) return null;
           const p = at({
             x: midX + (hx * (box.maxX - box.minX)) / 2,
             y: midY + (hy * (box.maxY - box.minY)) / 2,
@@ -145,10 +152,10 @@ export function SelectionOverlay({
             <rect
               key={`${hx},${hy}`}
               data-handle={`${hx},${hy}`}
-              x={p.x - 4 * px}
-              y={p.y - 4 * px}
-              width={8 * px}
-              height={8 * px}
+              x={p.x - 4 * big}
+              y={p.y - 4 * big}
+              width={8 * big}
+              height={8 * big}
               fill="#fff"
               stroke={ACCENT}
               strokeWidth={1.5 * px}
@@ -162,7 +169,7 @@ export function SelectionOverlay({
           object.shape.points.map(({ corner, ...local }, i) => {
             const p = at(local);
             const selected = i === selectedPoint;
-            const r = (selected ? 5 : 4) * px;
+            const r = (selected ? 5 : 4) * big;
             const common = {
               fill: selected ? ACCENT : "#fff",
               stroke: ACCENT,
@@ -201,7 +208,7 @@ export function SelectionOverlay({
         const from = depth.offset < 0 ? back : depth.line.from;
         // without a vanishing point it goes no further than the handle
         const to = depth.to ?? at;
-        const r = 5.5 * px;
+        const r = 5.5 * big;
         return (
           <g key={`${handle.modifierId ?? "new"} ${handle.plane}`}>
             <line
@@ -279,7 +286,7 @@ export function SelectionOverlay({
                 <circle
                   cx={h.x}
                   cy={h.y}
-                  r={5 * px}
+                  r={5 * big}
                   fill="#fff"
                   stroke={GIZMO}
                   strokeWidth={2 * px}

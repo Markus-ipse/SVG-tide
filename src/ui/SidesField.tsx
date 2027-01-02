@@ -4,7 +4,7 @@ import { SideLook, Sides } from "../core/geometry";
 import { isHexColor } from "../effects/types";
 import { isSameLook, smoothSide, withLook } from "../core/sides";
 import { useSidePick, useStore } from "../state/store";
-import { ColorField, IconButton, Row, Toggle } from "./fields";
+import { ColorField, Hint, IconButton, Row, Toggle } from "./fields";
 
 /** The sides with a look of their own, together when they have the same. */
 function groupsOf(sides: Sides) {
@@ -58,7 +58,7 @@ export function SidesField({
               : "Show the object and turn on the modifier to pick sides"
           }
           onClick={() => (picked ? store().pickSides(null) : pickSides([]))}
-          className={`h-6 flex-1 rounded px-2 disabled:opacity-30 ${
+          className={`h-6 flex-1 rounded px-2 coarse:h-9 disabled:opacity-30 ${
             picked
               ? "bg-orange-500 text-white"
               : "bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
@@ -69,7 +69,10 @@ export function SidesField({
       </Row>
       {picked?.length === 0 && (
         <p className="py-1 text-xs leading-relaxed text-neutral-500">
-          Click a side on the canvas. Hold Shift to pick several.
+          <Hint
+            mouse="Click a side on the canvas. Hold Shift to pick several."
+            touch="Tap a side on the canvas. Turn on Select more to pick several."
+          />
         </p>
       )}
       {picked && picked.length > 0 && (
@@ -99,7 +102,7 @@ export function SidesField({
       {groupsOf(sides).map(({ look, keys }) => (
         <div
           key={keys.join()}
-          className="flex h-7 items-center gap-1 text-xs text-neutral-300"
+          className="flex h-7 items-center gap-1 text-xs text-neutral-300 coarse:h-10"
         >
           <button
             type="button"

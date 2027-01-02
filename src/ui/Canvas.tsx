@@ -82,7 +82,9 @@ import {
 } from "../core/vec";
 import { getModifier } from "../modifiers";
 import {
+  State,
   Tool,
+  clampZoom,
   onlySelected,
   sidePickOf,
   useSelectedObject,
@@ -95,6 +97,8 @@ import { GroupOverlay } from "./GroupOverlay";
 import { PerspectiveGuides, SnapGuides } from "./PerspectiveGuides";
 import { ACCENT, SelectionOverlay } from "./SelectionOverlay";
 import { SidePicker } from "./SidePicker";
+import { TouchBar } from "./TouchBar";
+import { switchCorner } from "./actions";
 import {
   DepthHandleInfo,
   depthHandles,
@@ -111,10 +115,13 @@ import {
 } from "./drawnShape";
 import { focusTextField } from "./focus";
 import { toggled, toggledAll } from "./selection";
+import { DOUBLE_TAP_MS, FINGER_REACH, Pointer, useFingers } from "./useFingers";
 
 type Drag =
   | {
       kind: "pan";
+      /** A finger on the empty canvas: if it is a tap, it selects nothing. */
+      deselects: boolean;
       startX: number;
       startY: number;
       viewX: number;
@@ -212,6 +219,16 @@ const NEAR = 8;
 
 /** Screen pixels the pointer can stray before a click becomes a drag. */
 const CLICK_SLACK = 4;
+
+/** Everything that can be dragged on its own, apart from the objects. */
+const HANDLES =
+  "[data-handle], [data-point], [data-gizmo], [data-group-corner], [data-vanishing]";
+
+/** The middle of something on the canvas, on the screen. */
+const middleOf = (el: Element): Vec => {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return { x: left + width / 2, y: top + height / 2 };
+};
 
 /** Tools that collect clicked points until Enter, a double-click or closing. */
 const isPointTool = (tool: Tool) => tool === "pen" || tool === "curve";
@@ -531,10 +548,7 @@ export function Canvas() {
         const rect = svg.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const zoom = Math.min(
-          64,
-          Math.max(0.05, view.zoom * Math.exp(-e.deltaY * 0.01)),
-        );
+        const zoom = clampZoom(view.zoom * Math.exp(-e.deltaY * 0.01));
         setView({
           zoom,
           x: view.x + sx / view.zoom - sx / zoom,
@@ -548,8 +562,15 @@ export function Canvas() {
         });
       }
     };
+    // or the browser clicks on what has come under the finger by the time it is
+    // lifted, like a button of the TouchBar
+    const onTouchStart = (e: TouchEvent) => e.preventDefault();
     svg.addEventListener("wheel", onWheel, { passive: false });
-    return () => svg.removeEventListener("wheel", onWheel);
+    svg.addEventListener("touchstart", onTouchStart, { passive: false });
+    return () => {
+      svg.removeEventListener("wheel", onWheel);
+      svg.removeEventListener("touchstart", onTouchStart);
+    };
   }, []);
 
   const finishPen = (points: Vec[], closed: boolean) => {
@@ -583,7 +604,7 @@ export function Canvas() {
    * selected, adds a point on the outline or switches a point between corner
    * and smooth.
    */
-  const onDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
+  const onDoubleClick = (e: React.MouseEvent<SVGSVGElement> | Pointer) => {
     const store = useStore.getState();
     if (isPointTool(store.tool)) {
       if (pen.length) finishPen(pen, false);
@@ -597,30 +618,31 @@ export function Canvas() {
     if (spaceDown || first !== object.id || second !== object.id) return;
     // the event itself is always on the canvas, which captures the pointer
     const under = document.elementsFromPoint(e.clientX, e.clientY);
-    const handle = under[0]?.closest<SVGElement>("[data-point]");
+    const isTouch = "pointerType" in e && e.pointerType === "touch";
+    const handle = (isTouch ? handleNear(e) : under[0])?.closest<SVGElement>(
+      "[data-point]",
+    );
     if (handle) {
-      const index = Number(handle.dataset.point);
-      store.updateObject(object.id, (o) => {
-        if (o.shape.kind !== "spline") return;
-        const p = o.shape.points[index];
-        if (p) p.corner = !p.corner;
-      });
-      store.selectPoint(index);
+      switchCorner(object.id, Number(handle.dataset.point));
       return;
     }
     // the outline can be below the handles of the box around it
-    const isOnObject = under.some(
-      (el) =>
-        el.closest<SVGElement>("[data-object-id]")?.dataset.objectId ===
-        object.id,
-    );
+    // and a finger isn't always right on it
+    const isOnObject =
+      isTouch ||
+      under.some(
+        (el) =>
+          el.closest<SVGElement>("[data-object-id]")?.dataset.objectId ===
+          object.id,
+      );
     if (!isOnObject) return;
     const { perspective } = store.doc;
     const reachable = pointReach(perspective, object);
     const pose = poseOf(perspective, object, reachable);
     const isFlat = planeIn(perspective, object.plane) === "page";
     const local = pose.toLocal(toCanvas(e));
-    const reach = 12 / store.view.zoom / pose.scaleAt(local);
+    const reach =
+      (isTouch ? FINGER_REACH : 12) / store.view.zoom / pose.scaleAt(local);
     const span = nearestSpan(object.shape, local, reach);
     if (!span) return;
     store.updateObject(object.id, (o) =>
@@ -673,7 +695,50 @@ export function Canvas() {
     };
   }, []);
 
-  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  /** The handle that is closest to where a finger is, if one is near enough. */
+  const handleNear = (e: Pointer, isTap = false): Element | null => {
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    // in between its handles there has to be room to move the object
+    const ids = useStore.getState().selectedIds;
+    const own = under?.closest<SVGElement>("[data-object-id]");
+    const isSelected = own && ids.includes(own.dataset.objectId!);
+    const box = isSelected ? own.getBoundingClientRect() : null;
+    let reach = box
+      ? Math.min(FINGER_REACH, Math.max(box.width, box.height) / 5)
+      : FINGER_REACH;
+    // a tap does nothing to other handles, so there it is for another object
+    const isForOther = isTap && own && !isSelected;
+    const handles = isForOther ? "[data-point]" : HANDLES;
+    if (isForOther) reach /= 2;
+    let nearest: Element | null = null;
+    for (const handle of svgRef.current!.querySelectorAll(handles)) {
+      const away = distance({ x: e.clientX, y: e.clientY }, middleOf(handle));
+      if (away > reach) continue;
+      reach = away;
+      nearest = handle;
+    }
+    return nearest;
+  };
+
+  /** What is under a finger, or else the object right next to it. */
+  const objectNear = (e: Pointer): EventTarget => {
+    const isObject = (el: EventTarget | null) =>
+      el instanceof Element && el.closest("[data-object-id]");
+    if (isObject(e.target)) return e.target;
+    for (const away of [6, 12]) {
+      for (let angle = 0; angle < 360; angle += 45) {
+        const by = applyMat(rotate(toRadians(angle)), { x: away, y: 0 });
+        const under = document.elementFromPoint(
+          e.clientX + by.x,
+          e.clientY + by.y,
+        );
+        if (under && isObject(under)) return under;
+      }
+    }
+    return e.target;
+  };
+
+  const onPointerDown = (e: Pointer) => {
     const store = useStore.getState();
     const target = e.target as Element;
     // new geometry lands on whole units; grabbing existing things stays exact
@@ -689,6 +754,7 @@ export function Canvas() {
       e.preventDefault();
       drag.current = {
         kind: "pan",
+        deselects: false,
         startX: e.clientX,
         startY: e.clientY,
         viewX: store.view.x,
@@ -699,7 +765,8 @@ export function Canvas() {
       return;
     }
     if (e.button !== 0) return;
-    svgRef.current!.setPointerCapture(e.pointerId);
+    const isTouch = e.pointerType === "touch";
+    if (!isTouch) svgRef.current!.setPointerCapture(e.pointerId);
 
     if (isPointTool(store.tool)) {
       const first = pen[0];
@@ -708,15 +775,18 @@ export function Canvas() {
       const last = penPress.current;
       const again =
         pen.length > 0 &&
-        e.timeStamp - last.time < 500 &&
-        Math.hypot(e.clientX - last.x, e.clientY - last.y) < 4;
+        e.timeStamp - last.time < (isTouch ? DOUBLE_TAP_MS : 500) &&
+        Math.hypot(e.clientX - last.x, e.clientY - last.y) <
+          (isTouch ? FINGER_REACH : 4);
       penPress.current = { x: e.clientX, y: e.clientY, time: e.timeStamp };
       if (
         pen.length >= 2 &&
         first &&
         // zoomed in, it can be on a whole unit that is far from the pointer
         [toCanvas(e), point].some(
-          (p) => distance(first, p) < 10 / store.view.zoom,
+          (p) =>
+            distance(first, p) <
+            (isTouch ? FINGER_REACH : 10) / store.view.zoom,
         )
       ) {
         finishPen(pen, true);
@@ -744,6 +814,7 @@ export function Canvas() {
         effects: [],
       });
       store.setTool("select");
+      store.openPanel("properties");
       focusTextField();
       return;
     }
@@ -827,13 +898,13 @@ export function Canvas() {
       return;
     }
 
+    const isAdding = e.shiftKey || e.ctrlKey || e.metaKey || store.picksMore;
     const current = onlySelected(store);
     const pick = sidePickOf(store);
     const side = target.closest<SVGElement>("[data-side]")?.dataset.side;
     if (current && pick && side !== undefined) {
       // empty for a part that isn't a side
       const run = side ? smoothSide(current.shape, side) : [];
-      const isAdding = e.shiftKey || e.ctrlKey || e.metaKey;
       store.pickSides({
         ...pick,
         sides: isAdding ? toggledAll(pick.sides, run) : run,
@@ -934,7 +1005,17 @@ export function Canvas() {
     const hit =
       target.closest<SVGElement>("[data-object-id]")?.dataset.objectId;
     const object = store.doc.objects.find((o) => o.id === hit);
-    const isAdding = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (!object && isTouch && !isAdding) {
+      drag.current = {
+        kind: "pan",
+        deselects: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        viewX: store.view.x,
+        viewY: store.view.y,
+      };
+      return;
+    }
     if (!object) {
       const ids = isAdding ? store.selectedIds : [];
       store.select(ids);
@@ -968,7 +1049,7 @@ export function Canvas() {
     };
   };
 
-  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointerMove = (e: Pointer) => {
     const store = useStore.getState();
     const point = toCanvas(e);
     const d = drag.current;
@@ -1269,7 +1350,7 @@ export function Canvas() {
     }
   };
 
-  const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointerUp = (e: Pointer) => {
     const d = drag.current;
     drag.current = null;
     setPanning(false);
@@ -1278,6 +1359,7 @@ export function Canvas() {
     const store = useStore.getState();
     const isClick = clickAt.current && e.type !== "pointercancel";
     if (d?.kind === "move" && d.clickIds && isClick) store.select(d.clickIds);
+    if (d?.kind === "pan" && d.deselects && isClick) store.select([]);
     if (d?.kind !== "create") return;
     const made = store.doc.objects.find((o) => o.id === d.id);
     const size = made ? shapeBounds(made.shape) : null;
@@ -1299,6 +1381,79 @@ export function Canvas() {
     store.setTool("select");
   };
 
+  /** How things were before what the finger does now. */
+  const beforeTouch = useRef<{ time: number; state: Partial<State> } | null>(
+    null,
+  );
+  const stopTouch = (isKept: boolean) => {
+    const before = beforeTouch.current;
+    beforeTouch.current = null;
+    drag.current = null;
+    clickAt.current = null;
+    setPanning(false);
+    setMarquee(null);
+    setCursor(null);
+    clearAim();
+    if (!before) return;
+    useStore.getState().endHold(isKept);
+    if (!isKept) useStore.setState(before.state);
+  };
+  const fingers = useFingers({
+    press(e) {
+      const { selectedIds, selectedPoint, sidePick, startHold } =
+        useStore.getState();
+      beforeTouch.current = {
+        time: performance.now(),
+        state: { selectedIds, selectedPoint, sidePick },
+      };
+      startHold();
+      onPointerDown(e);
+    },
+    move: onPointerMove,
+    release(e) {
+      onPointerUp(e);
+      useStore.getState().endHold(true);
+      beforeTouch.current = null;
+      // no finger, so there is no next point to show
+      setCursor(null);
+      clearAim();
+    },
+    doubleTap: onDoubleClick,
+    placesOnLift: () => isPointTool(tool) || tool === "text",
+    reach(e, isTap) {
+      const none = { x: 0, y: 0 };
+      // a side is as large as it looks
+      if (tool !== "select" || sidePick) return { target: e.target, by: none };
+      const handle = handleNear(e, isTap);
+      return handle
+        ? {
+            target: handle,
+            by: sub(middleOf(handle), { x: e.clientX, y: e.clientY }),
+          }
+        : { target: objectNear(e), by: none };
+    },
+    interrupt() {
+      const d = drag.current;
+      const before = beforeTouch.current;
+      const isLooking = d?.kind === "pan" || d?.kind === "marquee";
+      // who has been dragging for a while doesn't want to lose that
+      const isLong = before && performance.now() - before.time > 400;
+      if (d && !isLooking && isLong) return false;
+      stopTouch(false);
+      return true;
+    },
+    abandon: () => stopTouch(true),
+  });
+  /** If the last pointer taps: the browser doesn't always see two of those. */
+  const isTapped = useRef(false);
+  const byPointer =
+    (touch: (e: Pointer) => void, other: (e: Pointer) => void) =>
+    (e: Pointer) => {
+      const isFinger = e.pointerType === "touch";
+      isTapped.current = isFinger || e.pointerType === "pen";
+      (isFinger ? touch : other)(e);
+    };
+
   const cursorStyle = panning
     ? "grabbing"
     : spaceDown
@@ -1319,124 +1474,137 @@ export function Canvas() {
     );
 
   return (
-    <svg
-      ref={svgRef}
-      data-testid="canvas"
-      className="h-full w-full touch-none select-none bg-neutral-800 outline-none"
-      style={{ cursor: cursorStyle }}
-      viewBox={`${view.x} ${view.y} ${Math.max(1, viewport.width) / view.zoom} ${Math.max(1, viewport.height) / view.zoom}`}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-      onPointerLeave={() => drag.current || clearAim()}
-      onDoubleClick={onDoubleClick}
-    >
-      <rect
-        x={0}
-        y={0}
-        width={doc.width}
-        height={doc.height}
-        fill={doc.background ?? "url(#checker)"}
-        stroke="#000"
-        strokeOpacity={0.4}
-        strokeWidth={px}
-      />
-      <defs>
-        <pattern
-          id="checker"
-          width={16}
-          height={16}
-          patternUnits="userSpaceOnUse"
-        >
-          <rect width={16} height={16} fill="#fff" />
-          <path d="M0 0h8v8H0zM8 8h8v8H8z" fill="#e5e5e5" />
-        </pattern>
-      </defs>
-
-      <g
-        style={
-          tool === "select" && !spaceDown
-            ? { cursor: "move" }
-            : { pointerEvents: "none" }
-        }
+    <div className="relative h-full w-full">
+      <svg
+        ref={svgRef}
+        data-testid="canvas"
+        className="h-full w-full touch-none select-none bg-neutral-800 outline-none"
+        style={{ cursor: cursorStyle }}
+        viewBox={`${view.x} ${view.y} ${Math.max(1, viewport.width) / view.zoom} ${Math.max(1, viewport.height) / view.zoom}`}
+        onPointerDown={byPointer(fingers.onDown, onPointerDown)}
+        onPointerMove={byPointer(fingers.onMove, onPointerMove)}
+        onPointerUp={byPointer(fingers.onUp, (e) => {
+          const isTap = e.pointerType === "pen" && clickAt.current;
+          onPointerUp(e);
+          if (isTap) fingers.onTap(e);
+        })}
+        onPointerCancel={byPointer(fingers.onUp, onPointerUp)}
+        onPointerLeave={() => drag.current || clearAim()}
+        onDoubleClick={(e) => isTapped.current || onDoubleClick(e)}
       >
-        {doc.objects.map(
-          (o) =>
-            o.visible && (
-              <ObjectView
-                key={o.id}
-                object={o}
-                zoom={view.zoom}
-                perspective={doc.perspective}
-              />
-            ),
-        )}
-      </g>
-
-      {doc.perspective.enabled && (
-        <PerspectiveGuides
-          perspective={doc.perspective}
+        <rect
+          x={0}
+          y={0}
           width={doc.width}
           height={doc.height}
-          zoom={view.zoom}
-          interactive={tool === "select" && !spaceDown}
-        />
-      )}
-
-      {selected && sidePick && (
-        <SidePicker
-          object={selected}
-          picked={sidePick.sides}
-          zoom={view.zoom}
-        />
-      )}
-      {selected && selected.visible && tool === "select" && !sidePick && (
-        <SelectionOverlay object={selected} zoom={view.zoom} />
-      )}
-      {!selected && group.some((o) => o.visible) && tool === "select" && (
-        <GroupOverlay objects={group} zoom={view.zoom} />
-      )}
-      <SnapGuides guides={guides} marks={marks} zoom={view.zoom} />
-      {marquee && (
-        <rect
-          x={marquee.minX}
-          y={marquee.minY}
-          width={bboxWidth(marquee)}
-          height={bboxHeight(marquee)}
-          fill={ACCENT}
-          fillOpacity={0.08}
-          stroke={ACCENT}
+          fill={doc.background ?? "url(#checker)"}
+          stroke="#000"
+          strokeOpacity={0.4}
           strokeWidth={px}
-          pointerEvents="none"
         />
-      )}
+        <defs>
+          <pattern
+            id="checker"
+            width={16}
+            height={16}
+            patternUnits="userSpaceOnUse"
+          >
+            <rect width={16} height={16} fill="#fff" />
+            <path d="M0 0h8v8H0zM8 8h8v8H8z" fill="#e5e5e5" />
+          </pattern>
+        </defs>
 
-      {preview && (
-        <g pointerEvents="none">
-          <path
-            data-testid="pen-preview"
-            transform={objectTransformAttr(preview)}
-            d={drawnGeometry({ ...preview, modifiers: [] }, doc.perspective)
-              .map(pathData)
-              .join("")}
-            fill="none"
-            stroke={ACCENT}
-            strokeWidth={1.5 * px}
+        <g
+          style={
+            tool === "select" && !spaceDown
+              ? { cursor: "move" }
+              : { pointerEvents: "none" }
+          }
+        >
+          {doc.objects.map(
+            (o) =>
+              o.visible && (
+                <ObjectView
+                  key={o.id}
+                  object={o}
+                  zoom={view.zoom}
+                  perspective={doc.perspective}
+                />
+              ),
+          )}
+        </g>
+
+        {doc.perspective.enabled && (
+          <PerspectiveGuides
+            perspective={doc.perspective}
+            width={doc.width}
+            height={doc.height}
+            zoom={view.zoom}
+            interactive={tool === "select" && !spaceDown}
           />
-          {drawing?.points.map((p, i) => (
-            <circle
-              key={i}
-              cx={p.x}
-              cy={p.y}
-              r={(i === 0 ? 5 : 3) * px}
-              fill="#fff"
+        )}
+
+        {selected && sidePick && (
+          <SidePicker
+            object={selected}
+            picked={sidePick.sides}
+            zoom={view.zoom}
+          />
+        )}
+        {selected && selected.visible && tool === "select" && !sidePick && (
+          <SelectionOverlay object={selected} zoom={view.zoom} />
+        )}
+        {!selected && group.some((o) => o.visible) && tool === "select" && (
+          <GroupOverlay objects={group} zoom={view.zoom} />
+        )}
+        <SnapGuides guides={guides} marks={marks} zoom={view.zoom} />
+        {marquee && (
+          <rect
+            x={marquee.minX}
+            y={marquee.minY}
+            width={bboxWidth(marquee)}
+            height={bboxHeight(marquee)}
+            fill={ACCENT}
+            fillOpacity={0.08}
+            stroke={ACCENT}
+            strokeWidth={px}
+            pointerEvents="none"
+          />
+        )}
+
+        {preview && (
+          <g pointerEvents="none">
+            <path
+              data-testid="pen-preview"
+              transform={objectTransformAttr(preview)}
+              d={drawnGeometry({ ...preview, modifiers: [] }, doc.perspective)
+                .map(pathData)
+                .join("")}
+              fill="none"
               stroke={ACCENT}
               strokeWidth={1.5 * px}
             />
-          ))}
-        </g>
-      )}
-    </svg>
+            {drawing?.points.map((p, i) => (
+              <circle
+                key={i}
+                cx={p.x}
+                cy={p.y}
+                r={(i === 0 ? 5 : 3) * px}
+                fill="#fff"
+                stroke={ACCENT}
+                strokeWidth={1.5 * px}
+              />
+            ))}
+          </g>
+        )}
+      </svg>
+      <TouchBar
+        drawn={pen.length}
+        isTapping={fingers.isTapping}
+        onDropLast={() => setPen(pen.slice(0, -1))}
+        onFinish={(closed) => finishPen(pen, closed)}
+        onCancel={() => setPen([])}
+      />
+    </div>
   );
 }

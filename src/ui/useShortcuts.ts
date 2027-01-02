@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { leaderOf, moveTogether } from "../core/group";
 import { nudge } from "../core/perspective";
-import { dropPoint } from "../core/sides";
-import { onlySelected, sidePickOf, useStore } from "../state/store";
+import { sidePickOf, useStore } from "../state/store";
+import { deletePicked } from "./actions";
 import { TOOLS } from "./tools";
 
 export function useShortcuts() {
@@ -53,23 +53,7 @@ export function useShortcuts() {
       const hasSelection = s.selectedIds.length > 0;
       if ((key === "delete" || key === "backspace") && hasSelection) {
         e.preventDefault();
-        const pick = sidePickOf(s);
-        if (pick) {
-          // not the object when no side is picked: that is never what is meant
-          if (pick.sides.length > 0) s.setSideLook({ hidden: true });
-          return;
-        }
-        // with a path point selected, Delete removes that point, not the object
-        const o = onlySelected(s);
-        const point = s.selectedPoint;
-        if (o?.shape.kind === "spline" && point !== null) {
-          if (point < o.shape.points.length) {
-            s.updateObject(o.id, (o) => dropPoint(o, point));
-          }
-          s.selectPoint(null);
-          return;
-        }
-        s.removeObjects(s.selectedIds);
+        deletePicked();
         return;
       }
       if (key === "escape") {

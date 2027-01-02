@@ -84,6 +84,14 @@ Everything modifiers touch is plain path data: `Geometry = Piece[]`, `Piece = Su
 - Adding an effect: new file with `defineEffect`, add it to `EFFECTS` in `effects/index.ts`, icon in `EFFECT_ICONS`. Params are validated against `fields` like modifiers; `color` fields must be `#rrggbb`.
 - The modifier and effect lists share one panel component (`ui/ModifierStack.tsx`, configured per list) and the store's `updateItem`/`removeItem`/`duplicateItem`/`moveItem`, which take the list name.
 
+### Touch and small screens
+- `useFingers` (`ui/useFingers.ts`) turns fingers on the canvas into the same press, move and release as the mouse (`onPointerDown` and so on in `Canvas`, which get a copy of the event). A finger does nothing until it has moved a bit or is lifted, because a second one can follow for zooming; `interrupt` takes back what the first one started by then. With the Pen, Curve and Text tools the press comes when the finger is lifted.
+- What a finger gets hold of is decided in `reach` (`handleNear`, `objectNear`), not by what is under it. Everything that can be dragged on its own needs to be in the `HANDLES` selector. The whole drag is moved by the distance to the handle, so that it doesn't jump.
+- Nothing on the canvas may need a key, a double-click or hovering only: `TouchBar` has buttons for those, and `ui/actions.ts` what they share with the shortcuts. `store.picksMore` is the Shift key of a finger.
+- Tailwind variants in `tailwind.config.js`: `coarse:` (used with a finger: bigger targets), `compact:` (a phone: the panel in tabs, `store.panel` is the open one), `tall:` (a phone held upright) and `stacked:` (top bar in two rows). Text that mentions keys or clicks goes in a `Hint`, or a `coarse:hidden` part. Text fields need at least 16 px on touch, or an iPhone zooms in on them.
+- A tap also clicks what has come under the finger by the time it is lifted, so the canvas cancels its `touchstart`. That also takes away the double-click of a stylus, which has touch events but otherwise goes the way of the mouse, so `useFingers` finds the double taps of both; for a double tap the `TouchBar` ignores taps shortly after one on the canvas.
+- `setViewport` keeps the whole artboard in sight when the canvas changes size, if it was before, and otherwise what is selected.
+
 ### State and persistence (`src/state/store.ts`)
 - All document edits go through `change(recipe, key?)` (immer `produce`). Pass a `key` to coalesce edits into one undo step: keys starting with `drag:` always merge with the previous edit of the same key; other keys merge only within `COALESCE_MS`. Don't mutate `doc` any other way or undo/autosave break.
 - `startHold`/`endHold` go around an edit that can take a while or be cancelled, like dragging or typing in a `NumberField`: edits with the same key are one undo step until it ends, and `endHold(false)` puts everything back.

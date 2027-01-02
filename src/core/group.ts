@@ -260,7 +260,7 @@ const boxOf = (geometry: Geometry, m: Mat, { x, y }: Vec): BBox =>
     ? bounds(transformGeometry(geometry, m))
     : { minX: x, minY: y, maxX: x, maxY: y };
 
-const union = (boxes: BBox[]): BBox => ({
+export const union = (boxes: BBox[]): BBox => ({
   minX: Math.min(...boxes.map((b) => b.minX)),
   minY: Math.min(...boxes.map((b) => b.minY)),
   maxX: Math.max(...boxes.map((b) => b.maxX)),

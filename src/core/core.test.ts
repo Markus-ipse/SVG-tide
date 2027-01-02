@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoDoc } from "./demo";
 import {
   MAX_DOC_POINTS,
@@ -96,6 +96,7 @@ import { projectGeometry } from "./project";
 import { MIN_WEIGHT, invertProjective, lift } from "./projective";
 import { addPoint, dropPoint, smoothSide, withLook } from "./sides";
 import { onlySelected, toMove, useStore } from "../state/store";
+import { emptyDoc } from "./document";
 import { evaluate } from "./expression";
 import {
   Vec,
@@ -3697,6 +3698,90 @@ describe("the selection", () => {
     // a hidden one on its own can still be moved with the arrow keys
     const { objects } = before;
     expect(toMove(objects, [idOf("b")])).toEqual([objects[1]]);
+  });
+});
+
+describe("the view", () => {
+  const store = useStore.getState;
+  const seen = () => {
+    const { view, viewport } = store();
+    return {
+      zoom: view.zoom,
+      middle: {
+        x: view.x + viewport.width / 2 / view.zoom,
+        y: view.y + viewport.height / 2 / view.zoom,
+      },
+    };
+  };
+
+  beforeEach(() => {
+    store().loadDocument({ ...emptyDoc(), width: 800, height: 600 });
+    store().setViewport(896, 696);
+    store().fitView();
+  });
+
+  it("goes on showing the whole artboard when the canvas changes size", () => {
+    expect(seen()).toEqual({ zoom: 1, middle: { x: 400, y: 300 } });
+    store().setViewport(432, 800);
+    // there is less room around it on a small canvas
+    expect(seen()).toEqual({ zoom: 0.5, middle: { x: 400, y: 300 } });
+    store().setViewport(896, 696);
+    expect(seen()).toEqual({ zoom: 1, middle: { x: 400, y: 300 } });
+  });
+
+  it("keeps the vanishing points in sight as well, if they were", () => {
+    store().change((d) => {
+      d.perspective = { ...d.perspective, points: 2, left: -400, right: 1200 };
+    });
+    store().fitView(true);
+    store().setViewport(448, 696);
+    expect(seen().zoom).toBeCloseTo((448 - 32) / 1600, 9);
+    expect(seen().middle.x).toBeCloseTo(400, 9);
+  });
+
+  it("otherwise keeps what is in the middle there, as large as it was", () => {
+    store().setView({ x: 100, y: 50, zoom: 2 });
+    const { middle } = seen();
+    store().setViewport(390, 300);
+    expect(seen().zoom).toBe(2);
+    expect(seen().middle.x).toBeCloseTo(middle.x, 9);
+    expect(seen().middle.y).toBeCloseTo(middle.y, 9);
+  });
+
+  it("keeps what is selected in sight when the panel takes its place", () => {
+    store().loadDocument(
+      parseDoc({ objects: [{ shape: rect, x: 380, y: 560 }] })!,
+    );
+    store().setView({ x: 0, y: 0, zoom: 1 });
+    store().setViewport(800, 700);
+    store().setView({ x: 0, y: 0, zoom: 1 });
+    const shrink = () => {
+      store().setViewport(800, 300);
+      return store().view;
+    };
+    // with nothing selected the middle stays there
+    expect(shrink()).toEqual({ x: 0, y: 200, zoom: 1 });
+    store().setViewport(800, 700);
+    store().setView({ x: 0, y: 0, zoom: 1 });
+    store().select([store().doc.objects[0].id]);
+    const [o] = store().doc.objects;
+    const box = seenBox(store().doc.perspective)(o);
+    expect(box.maxY).toBeLessThan(700);
+    expect(shrink()).toEqual({ x: 0, y: box.maxY + 16 - 300, zoom: 1 });
+    // of something that sticks out only the part that was seen stays there
+    store().setViewport(800, 700);
+    store().setView({ x: 385, y: 0, zoom: 1 });
+    expect(shrink()).toEqual({ x: 369, y: box.maxY + 16 - 300, zoom: 1 });
+    // what was out of sight is not looked for
+    store().setViewport(800, 700);
+    store().setView({ x: 0, y: -2000, zoom: 1 });
+    expect(shrink()).toEqual({ x: 0, y: -1800, zoom: 1 });
+  });
+
+  it("stops adding to the selection with another tool", () => {
+    store().setPicksMore(true);
+    store().setTool("rect");
+    expect(store().picksMore).toBe(false);
   });
 });
 

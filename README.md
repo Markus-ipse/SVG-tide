@@ -98,6 +98,15 @@ Exported SVGs keep the effects as standard SVG filters. Browsers show them as in
   - Click the arrows at the ends of a field, or press the up and down keys while typing, to change it one step (Shift + key: ten).
 - Autosaves to the browser; "Save project" keeps the modifier stacks, "Export SVG" writes a plain SVG with everything applied
 
+### Phones and tablets
+
+- **Two fingers** zoom and move the canvas, also in the middle of drawing a path. One finger on the empty canvas moves it too. Tap the percentage at the top to see the whole artboard again.
+- **One finger** selects, moves, resizes and draws like the mouse does. Handles and points catch from further away, and what you drag keeps its distance to your finger.
+- **Pen and Curve** put a point where you lift your finger, so you can aim first. Buttons under the drawing take back the last point, close the shape or finish it.
+- **Buttons instead of keys**: with something selected there are buttons to duplicate and delete it, and for a point of a path to make it smooth or a corner. With **Select more** on, a tap adds or removes an object, or a side of an extruded shape, and a finger on the empty canvas draws a box around what you want to select.
+- On a phone the panel is split into Objects, Settings, Modifiers and Effects. Tap one to open it, and again to close it. Save, open and export are in the menu at the top right.
+- What Shift and Alt do while dragging is only there with a keyboard, like drawing without snapping.
+
 ## Development
 
 ```sh

@@ -6,6 +6,7 @@ import {
   vanishingPoints,
 } from "../core/perspective";
 import { Vec, add, lerp, scale } from "../core/vec";
+import { useGrow } from "./useMedia";
 
 /** Colour of everything that belongs to the perspective, handles included. */
 export const PERSPECTIVE = "#2563eb";
@@ -113,6 +114,7 @@ export function PerspectiveGuides({
   interactive: boolean;
 }) {
   const px = 1 / zoom;
+  const big = px * useGrow();
   const { points, y } = perspective;
   const grid = (points === 1 ? onePointGrid : twoPointGrid)(
     perspective,
@@ -161,7 +163,7 @@ export function PerspectiveGuides({
           <circle
             cx={x}
             cy={y}
-            r={6 * px}
+            r={6 * big}
             fill="#fff"
             stroke={PERSPECTIVE}
             strokeWidth={2 * px}

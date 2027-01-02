@@ -12,7 +12,7 @@ export function Row({
 }) {
   const Tag = isGroup ? "div" : "label";
   return (
-    <Tag className="flex min-h-7 items-center gap-2 text-xs">
+    <Tag className="flex min-h-7 items-center gap-2 text-xs coarse:min-h-10">
       <span className="w-24 shrink-0 truncate text-neutral-400">{label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {children}
@@ -69,7 +69,7 @@ export function Toggle({
     <Row label={label}>
       <input
         type="checkbox"
-        className="h-4 w-4 accent-orange-500"
+        className="h-4 w-4 accent-orange-500 coarse:h-6 coarse:w-6"
         checked={value}
         onChange={(e) => onChange(e.target.checked)}
       />
@@ -124,7 +124,7 @@ export function ColorField({
     <Row label={label}>
       <input
         type="checkbox"
-        className="h-4 w-4 accent-orange-500"
+        className="h-4 w-4 accent-orange-500 coarse:h-6 coarse:w-6"
         title={
           value ? `Remove ${label.toLowerCase()}` : `Add ${label.toLowerCase()}`
         }
@@ -136,7 +136,7 @@ export function ColorField({
           <input
             type="color"
             aria-label={`${label} colour`}
-            className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+            className="h-6 w-8 coarse:h-8 coarse:w-12 cursor-pointer rounded border-0 bg-transparent p-0"
             value={/^#[0-9a-f]{6}$/i.test(value) ? value : "#000000"}
             onChange={(e) => onChange(e.target.value)}
           />
@@ -164,7 +164,7 @@ export function ColorInput({
       <input
         type="color"
         aria-label={label}
-        className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+        className="h-6 w-8 coarse:h-8 coarse:w-12 cursor-pointer rounded border-0 bg-transparent p-0"
         value={/^#[0-9a-f]{6}$/i.test(value) ? value : "#000000"}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -195,7 +195,7 @@ export function IconButton({
       aria-label={title}
       disabled={disabled}
       onClick={onClick}
-      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded text-neutral-300 hover:bg-neutral-700 hover:text-white disabled:pointer-events-none disabled:opacity-30 [&>svg]:h-4 [&>svg]:w-4 ${
+      className={`flex h-7 w-7 shrink-0 coarse:h-9 coarse:w-9 items-center justify-center rounded text-neutral-300 hover:bg-neutral-700 hover:text-white disabled:pointer-events-none disabled:opacity-30 [&>svg]:h-4 [&>svg]:w-4 ${
         active ? "bg-orange-500 text-white hover:bg-orange-500" : ""
       } ${className}`}
     >
@@ -231,10 +231,12 @@ export function Choice<T extends string | number>({
   label,
   value,
   options,
+  className = "",
   onChange,
 }: {
   label: string;
   value: T;
+  className?: string;
   options: { value: T; label: string; title?: string }[];
   onChange(v: T): void;
 }) {
@@ -242,7 +244,7 @@ export function Choice<T extends string | number>({
     <span
       role="group"
       aria-label={label}
-      className="flex h-7 shrink-0 items-center rounded bg-neutral-800 p-0.5"
+      className={`flex h-7 shrink-0 items-center rounded bg-neutral-800 p-0.5 coarse:h-9 ${className}`}
     >
       {options.map((o) => (
         <button
@@ -251,7 +253,7 @@ export function Choice<T extends string | number>({
           title={o.title}
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
-          className={`h-6 whitespace-nowrap rounded px-2 text-xs ${
+          className={`h-6 whitespace-nowrap rounded px-2 text-xs coarse:h-8 ${
             o.value === value
               ? "bg-neutral-600 text-white"
               : "text-neutral-400 hover:text-white"
@@ -263,3 +265,11 @@ export function Choice<T extends string | number>({
     </span>
   );
 }
+
+/** A hint that is different with a mouse and keyboard and with a finger. */
+export const Hint = ({ mouse, touch }: { mouse: string; touch: string }) => (
+  <>
+    <span className="coarse:hidden">{mouse}</span>
+    <span className="hidden coarse:inline">{touch}</span>
+  </>
+);

@@ -3,11 +3,12 @@ import {
   ArrowUturnLeftIcon,
   ArrowUturnRightIcon,
   DocumentPlusIcon,
+  EllipsisVerticalIcon,
   FolderOpenIcon,
   MinusIcon,
   PlusIcon,
 } from "@heroicons/react/20/solid";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { emptyDoc, parseDoc } from "../core/document";
 import { exportSvg } from "../core/evaluate";
 import { useStore } from "../state/store";
@@ -57,6 +58,17 @@ export function TopBar() {
   const drawPlane = useStore((s) => s.drawPlane);
   const fileInput = useRef<HTMLInputElement>(null);
   const store = useStore.getState;
+  /** On a phone what is done with files is in a menu. */
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const close = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) setIsMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [isMenuOpen]);
 
   const open = async (file: File) => {
     try {
@@ -70,11 +82,12 @@ export function TopBar() {
   };
 
   const textButton =
-    "flex h-7 items-center gap-1.5 rounded px-2 text-xs text-neutral-300 hover:bg-neutral-700 hover:text-white [&>svg]:h-4 [&>svg]:w-4";
+    "flex h-7 items-center gap-1.5 rounded px-2 text-xs text-neutral-300 hover:bg-neutral-700 hover:text-white [&>svg]:h-4 [&>svg]:w-4 coarse:h-9 compact:h-11 compact:gap-3 compact:px-3 compact:text-sm";
+  const buttonText = "max-[1120px]:sr-only compact:!not-sr-only";
 
   return (
-    <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3">
-      <h1 className="mr-3 whitespace-nowrap text-sm font-semibold tracking-tight text-neutral-100">
+    <header className="relative flex h-11 shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3 compact:h-auto compact:px-2 compact:py-1 stacked:h-auto stacked:min-h-11 stacked:flex-wrap stacked:py-1">
+      <h1 className="mr-3 whitespace-nowrap compact:sr-only text-sm font-semibold tracking-tight text-neutral-100">
         SVG <span className="text-orange-400">Tide</span>
       </h1>
 
@@ -93,18 +106,26 @@ export function TopBar() {
         <ArrowUturnRightIcon />
       </IconButton>
       <Divider />
-      <IconButton title="Zoom out" onClick={() => store().zoomBy(1 / 1.25)}>
+      <IconButton
+        title="Zoom out"
+        className="compact:hidden"
+        onClick={() => store().zoomBy(1 / 1.25)}
+      >
         <MinusIcon />
       </IconButton>
       <button
         type="button"
         title="Fit artboard (Ctrl+0)"
-        className="h-7 w-14 rounded text-xs tabular-nums text-neutral-300 hover:bg-neutral-700"
+        className="h-7 w-14 rounded text-xs tabular-nums text-neutral-300 hover:bg-neutral-700 coarse:h-9"
         onClick={() => store().fitView()}
       >
         {Math.round(zoom * 100)}%
       </button>
-      <IconButton title="Zoom in" onClick={() => store().zoomBy(1.25)}>
+      <IconButton
+        title="Zoom in"
+        className="compact:hidden"
+        onClick={() => store().zoomBy(1.25)}
+      >
         <PlusIcon />
       </IconButton>
       <Divider />
@@ -118,6 +139,8 @@ export function TopBar() {
       {enabled && (
         <Choice
           label="Vanishing points"
+          // on a phone it is only in the panel
+          className="compact:hidden"
           value={points}
           options={[
             { value: 1, label: "1 point", title: "One vanishing point" },
@@ -127,8 +150,8 @@ export function TopBar() {
         />
       )}
       {enabled && (
-        <>
-          <span className="ml-2 whitespace-nowrap text-xs text-neutral-400">
+        <div className="flex items-center gap-1 stacked:order-last stacked:w-full stacked:overflow-x-auto">
+          <span className="ml-2 whitespace-nowrap text-xs text-neutral-400 stacked:ml-1">
             Draw on
           </span>
           <Choice<Plane>
@@ -140,72 +163,89 @@ export function TopBar() {
             }))}
             onChange={(v) => store().setDrawPlane(v)}
           />
-        </>
+        </div>
       )}
 
       <span className="flex-1" />
 
-      <button
-        type="button"
-        className={textButton}
-        title="Start a new document"
-        onClick={() => {
-          if (confirm("Start a new, empty document? (You can undo this.)"))
-            store().loadDocument(emptyDoc());
-        }}
-      >
-        <DocumentPlusIcon />
-        <span className="max-[1120px]:sr-only">New</span>
-      </button>
-      <button
-        type="button"
-        className={textButton}
-        title="Open a saved project"
-        onClick={() => fileInput.current?.click()}
-      >
-        <FolderOpenIcon />
-        <span className="max-[1120px]:sr-only">Open</span>
-      </button>
-      <input
-        ref={fileInput}
-        type="file"
-        accept=".json,application/json"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void open(file);
-          e.target.value = "";
-        }}
-      />
-      <button
-        type="button"
-        className={textButton}
-        title="Save the editable project, including modifier stacks"
-        onClick={() =>
-          download(
-            "drawing.tide.json",
-            JSON.stringify(
-              { app: "svg-tide", version: 1, doc: store().doc },
-              null,
-              2,
-            ),
-            "application/json",
-          )
-        }
-      >
-        <ArrowDownTrayIcon />
-        <span className="max-[1120px]:sr-only">Save project</span>
-      </button>
-      <button
-        type="button"
-        className="ml-1 flex h-7 items-center gap-1.5 rounded bg-orange-500 px-3 text-xs font-medium text-white hover:bg-orange-400 [&>svg]:h-4 [&>svg]:w-4"
-        title="Export the result as a plain SVG with all modifiers applied"
-        onClick={() =>
-          download("drawing.svg", exportSvg(store().doc), "image/svg+xml")
-        }
-      >
-        <ArrowDownTrayIcon /> Export SVG
-      </button>
+      <div ref={menu} className="flex items-center">
+        <IconButton
+          title="File"
+          className="hidden compact:flex"
+          active={isMenuOpen}
+          onClick={() => setIsMenuOpen(!isMenuOpen)}
+        >
+          <EllipsisVerticalIcon />
+        </IconButton>
+        <div
+          className={`flex items-center gap-1 compact:absolute compact:right-2 compact:top-12 compact:z-30 compact:flex-col compact:items-stretch compact:rounded compact:border compact:border-neutral-700 compact:bg-neutral-800 compact:p-1 compact:shadow-xl ${
+            isMenuOpen ? "" : "compact:hidden"
+          }`}
+          onClick={() => setIsMenuOpen(false)}
+        >
+          <button
+            type="button"
+            className={textButton}
+            title="Start a new document"
+            onClick={() => {
+              if (confirm("Start a new, empty document? (You can undo this.)"))
+                store().loadDocument(emptyDoc());
+            }}
+          >
+            <DocumentPlusIcon />
+            <span className={buttonText}>New</span>
+          </button>
+          <button
+            type="button"
+            className={textButton}
+            title="Open a saved project"
+            onClick={() => fileInput.current?.click()}
+          >
+            <FolderOpenIcon />
+            <span className={buttonText}>Open</span>
+          </button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void open(file);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            className={textButton}
+            title="Save the editable project, including modifier stacks"
+            onClick={() =>
+              download(
+                "drawing.tide.json",
+                JSON.stringify(
+                  { app: "svg-tide", version: 1, doc: store().doc },
+                  null,
+                  2,
+                ),
+                "application/json",
+              )
+            }
+          >
+            <ArrowDownTrayIcon />
+            <span className={buttonText}>Save project</span>
+          </button>
+          <button
+            type="button"
+            className="ml-1 flex h-7 items-center gap-1.5 rounded bg-orange-500 px-3 text-xs font-medium text-white hover:bg-orange-400 coarse:h-9 compact:ml-0 compact:h-11 compact:gap-3 compact:text-sm [&>svg]:h-4 [&>svg]:w-4"
+            title="Export the result as a plain SVG with all modifiers applied"
+            onClick={() =>
+              download("drawing.svg", exportSvg(store().doc), "image/svg+xml")
+            }
+          >
+            <ArrowDownTrayIcon /> Export SVG
+          </button>
+        </div>
+      </div>
     </header>
   );
 }

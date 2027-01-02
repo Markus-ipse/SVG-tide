@@ -16,7 +16,13 @@ import {
 import { evaluateStack } from "../core/evaluate";
 import { getFont } from "../core/fonts";
 import { SideLook, Sides, bounds, withEdges } from "../core/geometry";
-import { Position, leaderOf, moveTogether } from "../core/group";
+import {
+  Position,
+  leaderOf,
+  moveTogether,
+  seenBox,
+  union,
+} from "../core/group";
 import {
   Perspective,
   Plane,
@@ -33,6 +39,9 @@ import { getEffect } from "../effects";
 
 /** The two per-object lists that share one panel UI. */
 export type StackList = "modifiers" | "effects";
+
+/** The parts of the panel. They share one place on a phone. */
+export type PanelTab = "objects" | "properties" | "modifiers" | "effects";
 
 /** The sides of an extruded object that are picked on the canvas. */
 export interface SidePick {
@@ -64,7 +73,7 @@ const STORAGE_KEY = "svg-tide:document:v1";
 const HISTORY_LIMIT = 200;
 const COALESCE_MS = 1200;
 
-interface State {
+export interface State {
   doc: Doc;
   /** In the order they were selected. With more than one, they act together. */
   selectedIds: string[];
@@ -76,6 +85,10 @@ interface State {
    */
   sidePick: SidePick | null;
   tool: Tool;
+  /** A tap adds to what is picked, or takes it away, like a click with Shift. */
+  picksMore: boolean;
+  /** What is open on a phone; on a larger screen all of it always is. */
+  panel: PanelTab | null;
   /** What new shapes are drawn on in perspective (see `planeIn`). */
   drawPlane: Plane;
   view: View;
@@ -106,7 +119,13 @@ interface State {
   selectPoint(index: number | null): void;
   pickSides(pick: SidePick | null): void;
   setTool(tool: Tool): void;
+  setPicksMore(picksMore: boolean): void;
+  openPanel(panel: PanelTab | null): void;
   setView(view: View): void;
+  /**
+   * Keeps the same in the middle and what is selected in sight, or the whole
+   * artboard if that was shown.
+   */
   setViewport(width: number, height: number): void;
   zoomBy(factor: number): void;
   /** Show the whole artboard, and optionally the vanishing points too. */
@@ -191,6 +210,38 @@ const stillIn = (doc: Doc, ids: string[]) =>
 const isSame = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
 
+export const clampZoom = (zoom: number) => Math.min(64, Math.max(0.05, zoom));
+
+/** The view of the whole artboard, and optionally the vanishing points too. */
+function viewOfAll(
+  doc: Doc,
+  { width, height }: State["viewport"],
+  withPoints: boolean,
+): View {
+  const margin = Math.min(width, height) < 500 ? 16 : 48;
+  const shown = withPoints ? vanishingPoints(doc.perspective) : [];
+  const minX = Math.min(0, ...shown.map((p) => p.x));
+  const maxX = Math.max(doc.width, ...shown.map((p) => p.x));
+  const minY = Math.min(0, ...shown.map((p) => p.y));
+  const maxY = Math.max(doc.height, ...shown.map((p) => p.y));
+  const zoom = clampZoom(
+    Math.min(
+      (width - margin * 2) / (maxX - minX),
+      (height - margin * 2) / (maxY - minY),
+      4,
+    ),
+  );
+  return {
+    zoom,
+    x: (minX + maxX) / 2 - width / 2 / zoom,
+    y: (minY + maxY) / 2 - height / 2 / zoom,
+  };
+}
+
+/** The start of a view that shows `from` to `to` too, if all of it fits. */
+const showing = (start: number, size: number, from: number, to: number) =>
+  to - from > size ? start : Math.min(from, Math.max(to - size, start));
+
 const NO_BOUNDS = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
 const move = <T>(list: T[], from: number, to: number) => {
@@ -212,6 +263,8 @@ export const useStore = create<State>((set, get) => ({
   selectedPoint: null,
   sidePick: null,
   tool: "select",
+  picksMore: false,
+  panel: null,
   drawPlane: "right",
   view: { x: -40, y: -40, zoom: 1 },
   viewport: { width: 0, height: 0 },
@@ -298,13 +351,46 @@ export const useStore = create<State>((set, get) => ({
     }),
   selectPoint: (index) => set({ selectedPoint: index }),
   pickSides: (pick) => set({ sidePick: pick, selectedPoint: null }),
-  setTool: (tool) => set({ tool, selectedPoint: null, sidePick: null }),
+  setTool: (tool) =>
+    set({ tool, selectedPoint: null, sidePick: null, picksMore: false }),
+  setPicksMore: (picksMore) => set({ picksMore }),
+  openPanel: (panel) => set({ panel }),
   setView: (view) => set({ view }),
-  setViewport: (width, height) => set({ viewport: { width, height } }),
+  setViewport(width, height) {
+    const { doc, view, viewport, selectedIds } = get();
+    const isSeen = ({ x, y, zoom }: View) =>
+      x === view.x && y === view.y && zoom === view.zoom;
+    const fit = [false, true].find((withPoints) =>
+      isSeen(viewOfAll(doc, viewport, withPoints)),
+    );
+    set({ viewport: { width, height } });
+    if (fit !== undefined) return get().fitView(fit);
+    const { zoom } = view;
+    const next = {
+      zoom,
+      x: view.x + (viewport.width - width) / 2 / zoom,
+      y: view.y + (viewport.height - height) / 2 / zoom,
+    };
+    // the panel of a phone opens over the lower part of the canvas, and what it
+    // is opened for can be there
+    const selected = doc.objects.filter((o) => selectedIds.includes(o.id));
+    const box = union(selected.map(seenBox(doc.perspective)));
+    // only the part of it that was in sight
+    const minX = Math.max(box.minX, view.x);
+    const minY = Math.max(box.minY, view.y);
+    const maxX = Math.min(box.maxX, view.x + viewport.width / zoom);
+    const maxY = Math.min(box.maxY, view.y + viewport.height / zoom);
+    if (selected.length > 0 && minX <= maxX && minY <= maxY) {
+      const margin = 16 / zoom;
+      next.x = showing(next.x, width / zoom, minX - margin, maxX + margin);
+      next.y = showing(next.y, height / zoom, minY - margin, maxY + margin);
+    }
+    set({ view: next });
+  },
 
   zoomBy(factor) {
     const { view, viewport } = get();
-    const zoom = Math.min(64, Math.max(0.05, view.zoom * factor));
+    const zoom = clampZoom(view.zoom * factor);
     // keep the centre of the viewport fixed
     const cx = view.x + viewport.width / 2 / view.zoom;
     const cy = view.y + viewport.height / 2 / view.zoom;
@@ -320,25 +406,7 @@ export const useStore = create<State>((set, get) => ({
   fitView(withPoints = false) {
     const { doc, viewport } = get();
     if (!viewport.width || !viewport.height) return;
-    const margin = 48;
-    const shown = withPoints ? vanishingPoints(doc.perspective) : [];
-    const minX = Math.min(0, ...shown.map((p) => p.x));
-    const maxX = Math.max(doc.width, ...shown.map((p) => p.x));
-    const minY = Math.min(0, ...shown.map((p) => p.y));
-    const maxY = Math.max(doc.height, ...shown.map((p) => p.y));
-    const zoom = Math.min(
-      (viewport.width - margin * 2) / (maxX - minX),
-      (viewport.height - margin * 2) / (maxY - minY),
-      4,
-    );
-    const z = Math.max(zoom, 0.05);
-    set({
-      view: {
-        zoom: z,
-        x: (minX + maxX) / 2 - viewport.width / 2 / z,
-        y: (minY + maxY) / 2 - viewport.height / 2 / z,
-      },
-    });
+    set({ view: viewOfAll(doc, viewport, withPoints) });
   },
 
   updateObject(id, recipe, key) {
